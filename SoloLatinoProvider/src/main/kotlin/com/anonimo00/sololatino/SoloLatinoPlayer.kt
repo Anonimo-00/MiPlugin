@@ -81,9 +81,12 @@ internal object SoloLatinoPlayer {
      *                (`/serie/.../temporada-1/episodio-1`).
      */
     suspend fun resolve(pageUrl: String): List<SoloLatinoLink> {
+        // Espacia las peticiones para evitar el rate-limit del sitio cuando
+        // se descargan "todos los episodios" seguidos.
+        kotlinx.coroutines.delay((1000L..3000L).random())
         // Reintenta la resolucion completa: al descargar "todos los episodios"
         // el sitio aplica rate-limiting y algunas peticiones fallan a la primera.
-        for (attempt in 1..3) {
+        for (attempt in 1..5) {
             try {
                 val session = openSession()
                 val page = app.get(pageUrl, headers = session.headers(), interceptor = cloudflareKiller).document
@@ -91,7 +94,7 @@ internal object SoloLatinoPlayer {
                     .mapNotNull { it.attr("data-player-token").takeIf { token -> token.isNotBlank() } }
                     .distinct()
                 if (tokens.isEmpty()) {
-                    if (attempt < 3) { kotlinx.coroutines.delay(2000L * attempt); continue }
+                    if (attempt < 5) { kotlinx.coroutines.delay(5000L * attempt); continue }
                     return emptyList()
                 }
                 val links = LinkedHashMap<String, SoloLatinoLink>()
@@ -99,11 +102,13 @@ internal object SoloLatinoPlayer {
                     for (link in resolveToken(token, pageUrl, session)) {
                         links.putIfAbsent(link.url, link)
                     }
+                    // Espacia los tokens para no saturar la API.
+                    kotlinx.coroutines.delay(1000L)
                 }
                 if (links.isNotEmpty()) return links.values.toList()
-                if (attempt < 3) { kotlinx.coroutines.delay(2000L * attempt); continue }
+                if (attempt < 5) { kotlinx.coroutines.delay(5000L * attempt); continue }
             } catch (e: Exception) {
-                if (attempt < 3) { kotlinx.coroutines.delay(2000L * attempt); continue }
+                if (attempt < 5) { kotlinx.coroutines.delay(5000L * attempt); continue }
             }
         }
         return emptyList()
