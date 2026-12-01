@@ -2,6 +2,7 @@ package com.anonimo00.sololatino
 
 import com.anonimo00.shared.Embed69
 import com.lagradost.cloudstream3.app
+import com.lagradost.cloudstream3.network.CloudflareKiller
 import com.lagradost.nicehttp.JsonAsString
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -58,6 +59,7 @@ internal data class SoloLatinoLink(
  * adicionales (ver [Embed69]).
  */
 internal object SoloLatinoPlayer {
+    private val cloudflareKiller by lazy { CloudflareKiller() }
     private const val BASE = "https://sololatino.net"
     private const val PLAYER = "https://player.pelisserieshoy.com"
 
@@ -80,7 +82,7 @@ internal object SoloLatinoPlayer {
      */
     suspend fun resolve(pageUrl: String): List<SoloLatinoLink> {
         val session = openSession()
-        val page = app.get(pageUrl, headers = session.headers()).document
+        val page = app.get(pageUrl, headers = session.headers(), interceptor = cloudflareKiller).document
         val tokens = page.select("button.server-btn[data-player-token]")
             .mapNotNull { it.attr("data-player-token").takeIf { token -> token.isNotBlank() } }
             .distinct()
@@ -99,7 +101,7 @@ internal object SoloLatinoPlayer {
      * falta la cookie `XSRF-TOKEN` (y su session) para poder llamar a la API.
      */
     private suspend fun openSession(): Session {
-        val response = app.get("$BASE/sanctum/csrf-cookie")
+        val response = app.get("$BASE/sanctum/csrf-cookie", interceptor = cloudflareKiller)
         val jar = response.headers.values("Set-Cookie")
             .map { it.substringBefore(";").trim() }
             .filter { it.contains("=") }
@@ -129,6 +131,7 @@ internal object SoloLatinoPlayer {
             ) + session.headers(),
             data = null,
             json = JsonAsString("""{"t":"$token"}"""),
+            interceptor = cloudflareKiller,
         )
         val json = runCatching { JSONObject(response.text) }.getOrNull() ?: return emptyList()
         val url = json.optString("url")
@@ -157,6 +160,7 @@ internal object SoloLatinoPlayer {
                 "Referer" to pageUrl,
                 "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             ),
+            interceptor = cloudflareKiller,
         ).text
 
         val sessionToken = TOKEN_REGEX.find(html)?.groupValues?.get(1) ?: return emptyList()
@@ -263,6 +267,7 @@ internal object SoloLatinoPlayer {
         "$PLAYER/s.php",
         headers = headers,
         data = data,
+        interceptor = cloudflareKiller,
     ).text
 
     /** Codifica un valor para un cuerpo `application/x-www-form-urlencoded`. */

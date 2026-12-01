@@ -12,6 +12,7 @@ import com.lagradost.cloudstream3.SearchResponseList
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.app
+import com.lagradost.cloudstream3.network.CloudflareKiller
 import com.lagradost.cloudstream3.mainPageOf
 import com.lagradost.cloudstream3.mapper
 import com.lagradost.cloudstream3.newEpisode
@@ -38,6 +39,9 @@ import java.net.URLEncoder
  * reproduccion se resuelven a traves de la API (ver [SoloLatinoPlayer]).
  */
 class SoloLatinoProvider : MainAPI() {
+    /** Resuelve el reto de Cloudflare del sitio (ahora protegido). */
+    private val cloudflareKiller by lazy { CloudflareKiller() }
+
     override var mainUrl = "https://sololatino.net"
     override var name = "SoloLatino"
     override var lang = "es"
@@ -106,7 +110,7 @@ class SoloLatinoProvider : MainAPI() {
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val separator = if (request.data.contains("?")) "&" else "?"
-        val document = app.get("$mainUrl/${request.data}${separator}page=$page").document
+        val document = app.get("$mainUrl/${request.data}${separator}page=$page", interceptor = cloudflareKiller).document
         // El sitio marca la siguiente pagina con <link rel="next">.
         val hasNext = document.selectFirst("link[rel=next]") != null
         return newHomePageResponse(
@@ -137,14 +141,14 @@ class SoloLatinoProvider : MainAPI() {
     private suspend fun searchPage(query: String, page: Int): List<SearchResponse> {
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
         val separator = if (page > 1) "&page=$page" else ""
-        val document = app.get("$mainUrl/buscar?q=$encoded$separator").document
+        val document = app.get("$mainUrl/buscar?q=$encoded$separator", interceptor = cloudflareKiller).document
         return cards(document)
     }
 
     // ---------- load ----------
 
     override suspend fun load(url: String): LoadResponse? {
-        val document = app.get(url).document
+        val document = app.get(url, interceptor = cloudflareKiller).document
         val meta = document.schemaData()
         val title = meta?.name ?: document.selectFirst("h1")?.text()?.trim() ?: return null
         val poster = meta?.image ?: document.selectFirst("img.w-44")?.attr("src")
