@@ -81,19 +81,32 @@ internal object SoloLatinoPlayer {
      *                (`/serie/.../temporada-1/episodio-1`).
      */
     suspend fun resolve(pageUrl: String): List<SoloLatinoLink> {
-        val session = openSession()
-        val page = app.get(pageUrl, headers = session.headers(), interceptor = cloudflareKiller).document
-        val tokens = page.select("button.server-btn[data-player-token]")
-            .mapNotNull { it.attr("data-player-token").takeIf { token -> token.isNotBlank() } }
-            .distinct()
-
-        val links = LinkedHashMap<String, SoloLatinoLink>()
-        for (token in tokens) {
-            for (link in resolveToken(token, pageUrl, session)) {
-                links.putIfAbsent(link.url, link)
+        // Reintenta la resolucion completa: al descargar "todos los episodios"
+        // el sitio aplica rate-limiting y algunas peticiones fallan a la primera.
+        for (attempt in 1..3) {
+            try {
+                val session = openSession()
+                val page = app.get(pageUrl, headers = session.headers(), interceptor = cloudflareKiller).document
+                val tokens = page.select("button.server-btn[data-player-token]")
+                    .mapNotNull { it.attr("data-player-token").takeIf { token -> token.isNotBlank() } }
+                    .distinct()
+                if (tokens.isEmpty()) {
+                    if (attempt < 3) { kotlinx.coroutines.delay(2000L * attempt); continue }
+                    return emptyList()
+                }
+                val links = LinkedHashMap<String, SoloLatinoLink>()
+                for (token in tokens) {
+                    for (link in resolveToken(token, pageUrl, session)) {
+                        links.putIfAbsent(link.url, link)
+                    }
+                }
+                if (links.isNotEmpty()) return links.values.toList()
+                if (attempt < 3) { kotlinx.coroutines.delay(2000L * attempt); continue }
+            } catch (e: Exception) {
+                if (attempt < 3) { kotlinx.coroutines.delay(2000L * attempt); continue }
             }
         }
-        return links.values.toList()
+        return emptyList()
     }
 
     /**
