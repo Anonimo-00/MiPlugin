@@ -176,6 +176,17 @@ internal object SoloLatinoWeb {
 
     /** Loads [url] and waits until the page has finished loading. */
     internal suspend fun load(url: String, headers: Map<String, String> = emptyMap()): Boolean {
+        // A second attempt: the first one can fail because the connection was
+        // cut or because the page was still warming up.
+        repeat(2) { attempt ->
+            if (loadOnce(url, headers)) return true
+            if (attempt == 0) delay(1_000L)
+        }
+        return false
+    }
+
+    /** One attempt to load [url]. */
+    private suspend fun loadOnce(url: String, headers: Map<String, String>): Boolean {
         val web = ensureView()
         val deferred = CompletableDeferred<Boolean>()
         signal = deferred
@@ -192,6 +203,27 @@ internal object SoloLatinoWeb {
             done
         } catch (e: Exception) {
             Log.w(TAG, "load timeout (${System.currentTimeMillis() - started} ms): $url")
+            false
+        } finally {
+            signal = null
+        }
+    }
+
+    /**
+     * Navigates to [url] as a real navigation from the page that is loaded
+     * right now. Chromium sends the `Referer` of that page by itself, which
+     * is what some players ask for.
+     */
+    internal suspend fun navigateReal(url: String): Boolean {
+        val web = ensureView()
+        val deferred = CompletableDeferred<Boolean>()
+        signal = deferred
+        withContext(Dispatchers.Main) {
+            web.evaluateJavascript("location.href=${JSONObject.quote(url)};1") { }
+        }
+        return try {
+            withTimeout(LOAD_TIMEOUT_MS) { deferred.await() }
+        } catch (e: Exception) {
             false
         } finally {
             signal = null
@@ -276,6 +308,17 @@ internal class SoloLatinoFetch(
 )
 
 /**
+ * Content of a loaded page: the rendered DOM and the HTML served by the
+ * server.
+ *
+ * Both are needed because the two ways of getting them are not equivalent:
+ * the DOM is the page as it was loaded (with the headers used to load it) and
+ * the HTML is what the server answers to a request made from that page (which
+ * may not carry the same headers).
+ */
+internal class SoloLatinoPage(val dom: String, val html: String)
+
+/**
  * Browser session: a loaded page plus the ability to make requests from
  * inside it (same origin, real browser fingerprint).
  */
@@ -300,15 +343,42 @@ internal class SoloLatinoBrowser internal constructor() {
     }
 
     /**
-     * Loads [url] (with optional extra headers) and returns the HTML of the
-     * loaded page.
+     * Loads [url] (with optional extra headers) and returns both the
+     * rendered DOM and the HTML served by the server.
+     *
+     * The DOM is the important one here: it is the page exactly as it was
+     * loaded (with the `Referer` and the rest of the headers used to load
+     * it), while a `fetch` made from that page does not repeat them.
+     *
+     * If the loaded page does not pass [valid] (for example because the
+     * server needs the real `Referer` of the page it is embedded in), the
+     * navigation is repeated as a real navigation from the current page: that
+     * way Chromium sends the `Referer` by itself.
      */
-    suspend fun navigate(url: String, headers: Map<String, String> = emptyMap()): String {
+    suspend fun navigate(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        valid: (String) -> Boolean = { true },
+    ): SoloLatinoPage {
         if (!SoloLatinoWeb.load(url, headers)) {
             throw SoloLatinoBlockedException("No se pudo cargar $url en el navegador")
         }
-        val response = fetch(url)
-        return response.body
+        var dom = runCatching { eval("document.documentElement.outerHTML") }
+            .getOrNull().orEmpty()
+        if (!valid(dom)) {
+            Log.d(SoloLatinoWeb.TAG, "navigate: se repite la navegacion real a $url")
+            if (SoloLatinoWeb.navigateReal(url)) {
+                dom = runCatching { eval("document.documentElement.outerHTML") }
+                    .getOrNull().orEmpty()
+            }
+        }
+        val response = runCatching { fetch(url) }.getOrNull()
+        val html = response?.body.orEmpty()
+        Log.d(
+            SoloLatinoWeb.TAG,
+            "navigate dom=${dom.length} html=${html.length} status=${response?.status}: $url",
+        )
+        return SoloLatinoPage(dom, html)
     }
 
     /**

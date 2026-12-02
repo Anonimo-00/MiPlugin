@@ -98,14 +98,21 @@ internal object SoloLatinoPlayer {
      */
     suspend fun resolve(pageUrl: String): List<SoloLatinoLink> {
         // Camino principal: todo desde el navegador.
-        val web = runCatching { resolveWeb(pageUrl) }.getOrNull().orEmpty()
+        val web = runCatching { resolveWeb(pageUrl) }.getOrElse {
+            android.util.Log.w(SoloLatinoWeb.TAG, "Fallo al resolver con el navegador: ${it.message}")
+            emptyList()
+        }
         if (web.isNotEmpty()) return web
 
         // Respaldo: cliente HTTP normal, por si Cloudflare deja de bloquear a
         // los clientes que no son navegadores.
-        val http = runCatching { resolveHttp(pageUrl) }.getOrNull().orEmpty()
+        val http = runCatching { resolveHttp(pageUrl) }.getOrElse {
+            android.util.Log.w(SoloLatinoWeb.TAG, "Fallo al resolver por HTTP: ${it.message}")
+            emptyList()
+        }
         if (http.isNotEmpty()) return http
 
+        android.util.Log.w(SoloLatinoWeb.TAG, "No se han encontrado enlaces para $pageUrl")
         return emptyList()
     }
 
@@ -217,6 +224,10 @@ internal object SoloLatinoPlayer {
                 SoloLatinoLink(it.name, it.url, SoloLatinoKind.EMBED, referer = it.referer)
             }
 
+            // Reproductor propio del sitio: se carga en el navegador y se
+            // busca el stream dentro de la pagina.
+            absolute.contains("re.sololatino.net") -> resolveFembed(browser, absolute, pageUrl)
+
             server.type.equals("mp4", true) || absolute.endsWith(".mp4") -> listOf(
                 SoloLatinoLink(server.label, absolute, SoloLatinoKind.MP4, referer = pageUrl)
             )
@@ -230,15 +241,63 @@ internal object SoloLatinoPlayer {
         }
     }
 
+    /**
+     * Resuelve el reproductor propio del sitio (`re.sololatino.net`). Se
+     * carga en el navegador y se busca el video (o su playlist) dentro de la
+     * pagina.
+     */
+    private suspend fun resolveFembed(
+        browser: SoloLatinoBrowser,
+        url: String,
+        pageUrl: String,
+    ): List<SoloLatinoLink> {
+        val page = runCatching {
+            browser.navigate(url, mapOf("Referer" to pageUrl))
+        }.getOrNull() ?: return emptyList()
+        val document = Jsoup.parse(page.dom.ifBlank { page.html })
+        val links = LinkedHashMap<String, SoloLatinoLink>()
+        for (element in document.select("video[src], source[src], iframe[src]")) {
+            val source = element.attr("src").trim()
+            if (source.isBlank()) continue
+            val absolute = absolute(source)
+            val kind = when {
+                absolute.contains(".m3u8") -> SoloLatinoKind.HLS
+                absolute.contains(".mp4") -> SoloLatinoKind.MP4
+                else -> continue
+            }
+            links.putIfAbsent(
+                absolute,
+                SoloLatinoLink("FEMBED", absolute, kind, referer = pageUrl),
+            )
+        }
+        android.util.Log.d(
+            SoloLatinoWeb.TAG,
+            "enlaces del reproductor del sitio: " + links.size,
+        )
+        return links.values.toList()
+    }
+
     /** Resuelve los servidores que expone el reproductor del sitio. */
     private suspend fun resolvePlayerWeb(
         browser: SoloLatinoBrowser,
         playerUrl: String,
         pageUrl: String,
     ): List<SoloLatinoLink> {
-        val html = browser.navigate(playerUrl, mapOf("Referer" to pageUrl))
-        val plan = playerPlan(html) ?: run {
-            android.util.Log.w(SoloLatinoWeb.TAG, "El reproductor no trae los tokens esperados")
+        val page = browser.navigate(
+            playerUrl,
+            mapOf("Referer" to pageUrl),
+            valid = { playerPlan(it) != null },
+        )
+        // El DOM es el que se ha cargado con el Referer del sitio; el HTML
+        // servido se usa como alternativa por si los tokens los genera el
+        // JavaScript de la pagina.
+        val plan = playerPlan(page.dom) ?: playerPlan(page.html)
+        if (plan == null) {
+            android.util.Log.w(
+                SoloLatinoWeb.TAG,
+                "El reproductor no trae los tokens (dom=${page.dom.length}, html=${page.html.length}) " +
+                    "dom=${page.dom.take(300)} html=${page.html.take(300)}",
+            )
             return emptyList()
         }
         val common = playerParams(plan)
