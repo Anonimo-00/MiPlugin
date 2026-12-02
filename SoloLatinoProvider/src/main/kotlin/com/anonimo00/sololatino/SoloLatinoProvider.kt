@@ -79,15 +79,37 @@ class SoloLatinoProvider : MainAPI() {
      * navegador, asi que la pagina se pide desde dentro de un WebView. Si el
      * navegador no esta disponible (o falla) se prueba con el cliente HTTP
      * normal, por si Cloudflare deja de bloquear a los clientes scripted.
+     *
+     * Si las dos vias fallan se lanza el error: devolver un documento vacio
+     * haria que un fallo se viese como "no hay resultados".
      */
     private suspend fun document(url: String): Document {
-        val web = runCatching {
-            SoloLatinoWeb.withBrowser { it.html(url) }
-        }.getOrNull()
-        if (web != null) return Jsoup.parse(web)
-        val http = runCatching { SoloLatinoNet.requests.get(url).text }.getOrNull()
-        return Jsoup.parse(http.orEmpty())
+        val web = runCatching { SoloLatinoWeb.withBrowser { it.html(url) } }
+        if (web.isSuccess) return Jsoup.parse(web.getOrThrow())
+        val http = runCatching { SoloLatinoNet.requests.get(url).text }
+        if (http.isSuccess) {
+            val body = http.getOrThrow()
+            if (isBlocked(body)) {
+                throw SoloLatinoBlockedException(
+                    "Cloudflare ha bloqueado el acceso a sololatino.net ($url)"
+                )
+            }
+            return Jsoup.parse(body)
+        }
+        android.util.Log.w(
+            SoloLatinoWeb.TAG,
+            "No se pudo cargar $url: ${web.exceptionOrNull()?.message}",
+        )
+        throw web.exceptionOrNull()
+            ?: http.exceptionOrNull()
+            ?: IllegalStateException("No se pudo cargar $url")
     }
+
+    /** Detecta la pagina de bloqueo de Cloudflare. */
+    private fun isBlocked(body: String): Boolean =
+        body.contains("Sorry, you have been blocked") ||
+            body.contains("Attention Required! | Cloudflare") ||
+            body.contains("cf-browser-verification")
 
     /** Traduce la etiqueta de la tarjeta al tipo de contenido de CloudStream. */
     private fun cardType(badge: String?, url: String): TvType = when (badge?.trim()?.lowercase()) {
@@ -148,17 +170,38 @@ class SoloLatinoProvider : MainAPI() {
 
     // ---------- search ----------
 
-    override suspend fun search(query: String): List<SearchResponse> =
-        SearchHelper.smartSearch(name, query) { searchPage(it, 1) }
+    override suspend fun search(query: String): List<SearchResponse> = smartSearch(query)
 
     /**
      * Busqueda paginada: el sitio pagina el buscador con `?page=N`, asi que la
      * vista de busqueda de CloudStream puede ir cargando mas resultados.
      */
     override suspend fun search(query: String, page: Int): SearchResponseList? {
-        val list = if (page == 1) SearchHelper.smartSearch(name, query) { searchPage(it, 1) }
-                   else searchPage(query, page)
+        val list = if (page == 1) smartSearch(query) else searchPage(query, page)
         return newSearchResponseList(list, list.size >= SEARCH_PAGE_SIZE)
+    }
+
+    /**
+     * Busqueda rapida (la que se hace mientras el usuario escribe): solo la
+     * busqueda directa, sin pedir titulos alternativos a TMDB. Cada busqueda
+     * abre el navegador, asi que hacerlas de mas ralentiza la escritura.
+     */
+    override suspend fun quickSearch(query: String): List<SearchResponse> =
+        SearchHelper.quickSearch(name, query) { searchPage(it, 1) }
+
+    /**
+     * Busqueda "inteligente": primero se hace la busqueda directa (aquí, para
+     * poder avisar al usuario si la pagina no se pudo cargar) y despues se
+     * prueban variantes y titulos alternativos si el resultado es pobre.
+     */
+    private suspend fun smartSearch(query: String): List<SearchResponse> {
+        val original = query.trim()
+        if (original.length < 2) return emptyList()
+        val direct = searchPage(original, 1)
+        return SearchHelper.smartSearch(name, original) { term ->
+            if (term == original) direct
+            else runCatching { searchPage(term, 1) }.getOrDefault(emptyList())
+        }
     }
 
     private suspend fun searchPage(query: String, page: Int): List<SearchResponse> {

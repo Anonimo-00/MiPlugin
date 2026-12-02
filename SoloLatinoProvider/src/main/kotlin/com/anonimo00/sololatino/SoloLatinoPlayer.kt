@@ -93,27 +93,32 @@ internal object SoloLatinoPlayer {
     /**
      * Resuelve todos los servidores de una pelicula o de un episodio.
      *
+     * Si no se encuentra nada se lanza un error con el motivo: devolver una
+     * lista vacia haria que CloudStream solo dijera "no links found", sin
+     * decir por que.
+     *
      * @param pageUrl url de la pelicula (`/pelicula/...`) o del episodio
      *                (`/serie/.../temporada-1/episodio-1`).
      */
     suspend fun resolve(pageUrl: String): List<SoloLatinoLink> {
+        var error: Throwable? = null
         // Camino principal: todo desde el navegador.
-        val web = runCatching { resolveWeb(pageUrl) }.getOrElse {
+        val web = runCatching { resolveWeb(pageUrl) }.onFailure {
+            error = it
             android.util.Log.w(SoloLatinoWeb.TAG, "Fallo al resolver con el navegador: ${it.message}")
-            emptyList()
-        }
+        }.getOrDefault(emptyList())
         if (web.isNotEmpty()) return web
 
         // Respaldo: cliente HTTP normal, por si Cloudflare deja de bloquear a
         // los clientes que no son navegadores.
-        val http = runCatching { resolveHttp(pageUrl) }.getOrElse {
+        val http = runCatching { resolveHttp(pageUrl) }.onFailure {
+            if (error == null) error = it
             android.util.Log.w(SoloLatinoWeb.TAG, "Fallo al resolver por HTTP: ${it.message}")
-            emptyList()
-        }
+        }.getOrDefault(emptyList())
         if (http.isNotEmpty()) return http
 
-        android.util.Log.w(SoloLatinoWeb.TAG, "No se han encontrado enlaces para $pageUrl")
-        return emptyList()
+        val detail = error?.message?.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
+        throw IllegalStateException("No se han encontrado enlaces en $pageUrl$detail")
     }
 
     // ------------------------------------------------------------------ web
@@ -218,7 +223,7 @@ internal object SoloLatinoPlayer {
         val absolute = absolute(server.url)
         if (absolute.isBlank()) return emptyList()
         return when {
-            absolute.contains("pelisserieshoy") -> resolvePlayerWeb(browser, absolute, pageUrl)
+            absolute.contains("pelisserieshoy") -> resolvePlayerWeb(browser, absolute)
 
             absolute.contains("embed69") -> Embed69.resolve(absolute, pageUrl).map {
                 SoloLatinoLink(it.name, it.url, SoloLatinoKind.EMBED, referer = it.referer)
@@ -281,22 +286,16 @@ internal object SoloLatinoPlayer {
     private suspend fun resolvePlayerWeb(
         browser: SoloLatinoBrowser,
         playerUrl: String,
-        pageUrl: String,
     ): List<SoloLatinoLink> {
-        val page = browser.navigate(
-            playerUrl,
-            mapOf("Referer" to pageUrl),
-            valid = { playerPlan(it) != null },
-        )
-        // El DOM es el que se ha cargado con el Referer del sitio; el HTML
-        // servido se usa como alternativa por si los tokens los genera el
-        // JavaScript de la pagina.
-        val plan = playerPlan(page.dom) ?: playerPlan(page.html)
+        // El reproductor solo sirve su pagina si va dentro de un iframe (si se
+        // abre como pagina normal responde 302 y manda a google.com), asi que
+        // se carga en un iframe del mismo origen.
+        val html = browser.loadPlayerIframe(playerOrigin(playerUrl), playerUrl)
+        val plan = playerPlan(html)
         if (plan == null) {
             android.util.Log.w(
                 SoloLatinoWeb.TAG,
-                "El reproductor no trae los tokens (dom=${page.dom.length}, html=${page.html.length}) " +
-                    "dom=${page.dom.take(300)} html=${page.html.take(300)}",
+                "El reproductor no trae los tokens (${html.length} chars): " + html.take(300),
             )
             return emptyList()
         }
@@ -678,6 +677,18 @@ internal object SoloLatinoPlayer {
         url.startsWith("//") -> "https:$url"
         url.startsWith("/") -> "$BASE$url"
         else -> url
+    }
+
+    /**
+     * Origen (`https://host/`) de la url del reproductor. Se usa como url base
+     * de la pagina que contiene el iframe del reproductor, para que el iframe
+     * sea del mismo origen y se pueda leer su contenido.
+     */
+    private fun playerOrigin(url: String): String {
+        val uri = runCatching { java.net.URI(url) }.getOrNull()
+        val host = uri?.host ?: return "$PLAYER/"
+        val scheme = uri.scheme ?: "https"
+        return "$scheme://$host/"
     }
 
     /** Codifica un valor para un cuerpo `application/x-www-form-urlencoded`. */

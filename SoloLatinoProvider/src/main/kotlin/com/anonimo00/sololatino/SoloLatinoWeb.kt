@@ -73,7 +73,7 @@ internal object SoloLatinoWeb {
     private const val LOAD_TIMEOUT_MS = 45_000L
 
     /** Maximum wait time for a script running inside the page to answer. */
-    private const val SCRIPT_TIMEOUT_MS = 90_000L
+    internal const val SCRIPT_TIMEOUT_MS = 90_000L
 
     private val mutex = Mutex()
 
@@ -213,21 +213,98 @@ internal object SoloLatinoWeb {
      * Navigates to [url] as a real navigation from the page that is loaded
      * right now. Chromium sends the `Referer` of that page by itself, which
      * is what some players ask for.
+     *
+     * The arrival is confirmed by watching `location.href` instead of waiting
+     * for `onPageFinished`: the page that is loaded now can also fire that
+     * event after the navigation has started, which would make the caller
+     * read the old page.
      */
     internal suspend fun navigateReal(url: String): Boolean {
         val web = ensureView()
+        withContext(Dispatchers.Main) {
+            web.evaluateJavascript("location.href=${JSONObject.quote(url)};1") { }
+        }
+        val target = url.substringBefore("#")
+        val path = target.substringAfter("://").substringAfter('/')
+        val deadline = System.currentTimeMillis() + LOAD_TIMEOUT_MS
+        var arrived = false
+        while (System.currentTimeMillis() < deadline) {
+            delay(250)
+            val current = runCatching { decode(evalRaw("location.href")) }.getOrNull().orEmpty()
+            if (current.startsWith(target) || current.contains(path)) {
+                arrived = true
+                break
+            }
+        }
+        if (!arrived) {
+            Log.w(TAG, "navigateReal: no se ha llegado a $url")
+            return false
+        }
+        // Se espera a que el documento termine de cargarse.
+        while (System.currentTimeMillis() < deadline) {
+            val ready = runCatching { decode(evalRaw("document.readyState")) }.getOrNull().orEmpty()
+            if (ready == "complete") return true
+            delay(200)
+        }
+        Log.w(TAG, "navigateReal: la pagina $url no termino de cargar")
+        return false
+    }
+
+    /**
+     * Navigates to [refererUrl] and then to [url], both as real navigations.
+     *
+     * Chromium sends the page it comes from as the `Referer`, so this is the
+     * only way to reproduce exactly what a browser does when the player is
+     * opened from the page of the episode.
+     */
+    internal suspend fun navigateWithReferer(url: String, refererUrl: String): Boolean {
+        if (!navigateReal(refererUrl)) return false
+        return navigateReal(url)
+    }
+
+    /**
+     * Loads a small page whose origin is [origin] and that contains an iframe
+     * with [url].
+     *
+     * This is the way the player of the site has to be opened: loaded as a
+     * normal page it answers 302 and sends the visitor to google.com, but
+     * inside an iframe it serves the real player. Because the iframe has the
+     * same origin as the page that contains it, its content can be read from
+     * here.
+     */
+    internal suspend fun loadIframe(origin: String, url: String): Boolean {
+        val web = ensureView()
+        val html = "<!doctype html><html><head><meta charset=\"utf-8\"></head>" +
+            "<body style=\"margin:0;background:#000\">" +
+            "<iframe id=\"player\" src=\"${escapeAttribute(url)}\" " +
+            "style=\"border:0;width:100%;height:100vh\"></iframe>" +
+            "</body></html>"
         val deferred = CompletableDeferred<Boolean>()
         signal = deferred
         withContext(Dispatchers.Main) {
-            web.evaluateJavascript("location.href=${JSONObject.quote(url)};1") { }
+            web.loadDataWithBaseURL(origin, html, "text/html", "utf-8", null)
         }
         return try {
             withTimeout(LOAD_TIMEOUT_MS) { deferred.await() }
         } catch (e: Exception) {
+            Log.w(TAG, "loadIframe timeout: $url")
             false
         } finally {
             signal = null
         }
+    }
+
+    /** Escapes a value to be used inside a double quoted HTML attribute. */
+    private fun escapeAttribute(value: String): String {
+        val amp = 38.toChar()
+        val quote = 34.toChar()
+        val less = 60.toChar()
+        val greater = 62.toChar()
+        return value
+            .replace(amp.toString(), "$amp" + "amp;")
+            .replace(quote.toString(), "$amp" + "quot;")
+            .replace(less.toString(), "$amp" + "lt;")
+            .replace(greater.toString(), "$amp" + "gt;")
     }
 
     /** Evaluates [script] and returns the raw JSON result of the WebView. */
@@ -329,17 +406,59 @@ internal class SoloLatinoBrowser internal constructor() {
      *
      * If the page has not been loaded yet, or comes from another origin, it is
      * loaded first.
+     *
+     * Some pages (the search engine, for example) are only served when they
+     * are requested as a real navigation: Cloudflare answers 403 to a `fetch`
+     * of those urls. In that case the page is loaded as a navigation and the
+     * rendered DOM is used.
      */
     suspend fun html(url: String): String {
         ensureOrigin(url)
         val response = fetch(url)
-        Log.d(SoloLatinoWeb.TAG, "html ${response.status} (${response.body.length} chars): $url")
-        if (!response.ok) {
+        if (response.ok) {
+            Log.d(
+                SoloLatinoWeb.TAG,
+                "html ${response.status} (${response.body.length} chars): $url",
+            )
+            checkBlocked(response.body, url)
+            return response.body
+        }
+        Log.d(
+            SoloLatinoWeb.TAG,
+            "html ${response.status} con fetch, se repite como navegacion: $url",
+        )
+        val dom = runCatching { navigateAndRead(url) }.getOrNull().orEmpty()
+        if (dom.isNotBlank()) {
+            Log.d(SoloLatinoWeb.TAG, "html navegacion ok (${dom.length} chars): $url")
+            checkBlocked(dom, url)
+            return dom
+        }
+        throw SoloLatinoBlockedException(
+            "sololatino.net respondio HTTP ${response.status} a $url"
+        )
+    }
+
+    /**
+     * Cloudflare sometimes answers 200 with its block page instead of the
+     * real one. It is detected here so that the provider reports a clear
+     * error instead of parsing the block page as if it were the catalogue.
+     */
+    private fun checkBlocked(body: String, url: String) {
+        if (body.contains("Sorry, you have been blocked") ||
+            body.contains("Attention Required! | Cloudflare") ||
+            body.contains("cf-browser-verification")
+        ) {
             throw SoloLatinoBlockedException(
-                "sololatino.net respondio HTTP ${response.status} a $url"
+                "Cloudflare ha bloqueado el acceso a sololatino.net ($url)"
             )
         }
-        return response.body
+    }
+
+    /** Loads [url] as a real navigation and returns the rendered DOM. */
+    private suspend fun navigateAndRead(url: String): String {
+        if (!SoloLatinoWeb.navigateReal(url)) return ""
+        return runCatching { eval("document.documentElement.outerHTML") }
+            .getOrNull().orEmpty()
     }
 
     /**
@@ -349,29 +468,16 @@ internal class SoloLatinoBrowser internal constructor() {
      * The DOM is the important one here: it is the page exactly as it was
      * loaded (with the `Referer` and the rest of the headers used to load
      * it), while a `fetch` made from that page does not repeat them.
-     *
-     * If the loaded page does not pass [valid] (for example because the
-     * server needs the real `Referer` of the page it is embedded in), the
-     * navigation is repeated as a real navigation from the current page: that
-     * way Chromium sends the `Referer` by itself.
      */
     suspend fun navigate(
         url: String,
         headers: Map<String, String> = emptyMap(),
-        valid: (String) -> Boolean = { true },
     ): SoloLatinoPage {
         if (!SoloLatinoWeb.load(url, headers)) {
             throw SoloLatinoBlockedException("No se pudo cargar $url en el navegador")
         }
-        var dom = runCatching { eval("document.documentElement.outerHTML") }
+        val dom = runCatching { eval("document.documentElement.outerHTML") }
             .getOrNull().orEmpty()
-        if (!valid(dom)) {
-            Log.d(SoloLatinoWeb.TAG, "navigate: se repite la navegacion real a $url")
-            if (SoloLatinoWeb.navigateReal(url)) {
-                dom = runCatching { eval("document.documentElement.outerHTML") }
-                    .getOrNull().orEmpty()
-            }
-        }
         val response = runCatching { fetch(url) }.getOrNull()
         val html = response?.body.orEmpty()
         Log.d(
@@ -379,6 +485,71 @@ internal class SoloLatinoBrowser internal constructor() {
             "navigate dom=${dom.length} html=${html.length} status=${response?.status}: $url",
         )
         return SoloLatinoPage(dom, html)
+    }
+
+    /**
+     * Loads [url] as a real navigation coming from [refererUrl] and returns
+     * the rendered DOM.
+     *
+     * Some players only serve their page when the request comes from the page
+     * that embeds them, so the `Referer` has to be the real one.
+     */
+    suspend fun navigateFrom(url: String, refererUrl: String): SoloLatinoPage {
+        if (!SoloLatinoWeb.navigateWithReferer(url, refererUrl)) {
+            throw SoloLatinoBlockedException("No se pudo cargar $url en el navegador")
+        }
+        val dom = runCatching { eval("document.documentElement.outerHTML") }
+            .getOrNull().orEmpty()
+        Log.d(
+            SoloLatinoWeb.TAG,
+            "navigateFrom dom=${dom.length} chars: $url (desde $refererUrl)",
+        )
+        return SoloLatinoPage(dom, "")
+    }
+
+    /**
+     * Loads [url] inside an iframe of a page whose origin is [origin] and
+     * returns the HTML of the iframe.
+     *
+     * The player of the site only serves its page when it is embedded: opened
+     * as a normal page it answers 302 and sends the visitor to google.com.
+     * As the iframe has the same origin as the page that contains it, its
+     * content can be read from here.
+     */
+    suspend fun loadPlayerIframe(origin: String, url: String): String {
+        if (!SoloLatinoWeb.loadIframe(origin, url)) {
+            throw SoloLatinoBlockedException("No se pudo cargar el reproductor $url")
+        }
+        // Se espera a que el iframe termine de cargarse.
+        val deadline = System.currentTimeMillis() + SoloLatinoWeb.SCRIPT_TIMEOUT_MS
+        while (System.currentTimeMillis() < deadline) {
+            val state = runCatching {
+                eval(
+                    "(()=>{try{const f=document.getElementById('player');" +
+                        "if(!f||!f.contentDocument)return 'sin iframe';" +
+                        "const d=f.contentDocument;" +
+                        "return (d.readyState||'?')+'|'+(d.documentElement?d.documentElement.outerHTML.length:0);" +
+                        "}catch(e){return 'error: '+e.message;}})()",
+                )
+            }.getOrNull().orEmpty()
+            if (state.startsWith("complete|")) {
+                val html = runCatching {
+                    eval(
+                        "(()=>{try{const f=document.getElementById('player');" +
+                            "return f.contentDocument.documentElement.outerHTML;}" +
+                            "catch(e){return '';}})()",
+                    )
+                }.getOrNull().orEmpty()
+                Log.d(
+                    SoloLatinoWeb.TAG,
+                    "reproductor en iframe: ${html.length} chars ($state)",
+                )
+                if (html.isNotBlank()) return html
+            }
+            delay(300)
+        }
+        Log.w(SoloLatinoWeb.TAG, "El iframe del reproductor no ha cargado: $url")
+        return ""
     }
 
     /**
