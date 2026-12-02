@@ -25,6 +25,8 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
 
@@ -32,31 +34,26 @@ import java.net.URLEncoder
  * Proveedor de sololatino.net (peliculas, series, animes y doramas en
  * espanol latino).
  *
- * El sitio se apoya en un backend Laravel/Sanctum que protege sus endpoints,
- * por lo que el catalogo se lee del HTML publico mientras que los enlaces de
- * reproduccion se resuelven a traves de la API (ver [SoloLatinoPlayer]).
+ * El sitio esta protegido por Cloudflare con una regla que bloquea a los
+ * clientes que no son navegadores (error 1020), asi que todo el HTML se pide
+ * desde dentro de un WebView real (ver [SoloLatinoWeb]). Los enlaces de
+ * reproduccion se resuelven a traves de la API del sitio, tambien desde el
+ * navegador (ver [SoloLatinoPlayer]).
  */
 class SoloLatinoProvider : MainAPI() {
-    /**
-     * Resuelve el reto de Cloudflare del sitio (ahora protegido). Se
-     * comparte con el reproductor para que la cookie `cf_clearance` se
-     * reutilice y no haya que abrir un WebView por cada peticion.
-     */
-    private val cloudflareKiller get() = SoloLatinoNet.cloudflareKiller
-
     override var mainUrl = "https://sololatino.net"
     override var name = "SoloLatino"
     override var lang = "es"
     override val hasMainPage = true
     override val hasChromecastSupport = true
     override val hasDownloadSupport = true
-    /** La busqueda abre sesion en el sitio y luego llama a su API: tarda. */
-    override val searchTimeoutMs: Long = 30_000
+    /** La busqueda tarda: hay que arrancar el navegador y cargar la pagina. */
+    override val searchTimeoutMs: Long = 60_000
     /**
-     * Resolver un episodio puede necesitar dos retos de Cloudflare (el del
-     * sitio y el del reproductor), y cada uno tarda hasta un minuto. Con el
-     * limite por defecto de 2 minutos la descarga se cancelaba a medias sin
-     * avisar, asi que se pide el maximo que admite CloudStream (4 minutos).
+     * Resolver un episodio abre el navegador, carga la ficha y llama a la API
+     * del reproductor. Con el limite por defecto de 2 minutos la descarga se
+     * cancelaba a medias sin avisar, asi que se pide el maximo que admite
+     * CloudStream (4 minutos).
      */
     override val loadLinksTimeoutMs: Long = 240_000
     override val supportedTypes = setOf(
@@ -74,6 +71,23 @@ class SoloLatinoProvider : MainAPI() {
     )
 
     // ---------- helpers ----------
+
+    /**
+     * Descarga una pagina del sitio.
+     *
+     * Cloudflare bloquea con la regla 1020 a cualquier cliente que no sea un
+     * navegador, asi que la pagina se pide desde dentro de un WebView. Si el
+     * navegador no esta disponible (o falla) se prueba con el cliente HTTP
+     * normal, por si Cloudflare deja de bloquear a los clientes scripted.
+     */
+    private suspend fun document(url: String): Document {
+        val web = runCatching {
+            SoloLatinoWeb.withBrowser { it.html(url) }
+        }.getOrNull()
+        if (web != null) return Jsoup.parse(web)
+        val http = runCatching { SoloLatinoNet.requests.get(url).text }.getOrNull()
+        return Jsoup.parse(http.orEmpty())
+    }
 
     /** Traduce la etiqueta de la tarjeta al tipo de contenido de CloudStream. */
     private fun cardType(badge: String?, url: String): TvType = when (badge?.trim()?.lowercase()) {
@@ -119,7 +133,7 @@ class SoloLatinoProvider : MainAPI() {
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val separator = if (request.data.contains("?")) "&" else "?"
-        val document = SoloLatinoNet.requests.get("$mainUrl/${request.data}${separator}page=$page", interceptor = cloudflareKiller).document
+        val document = document("$mainUrl/${request.data}${separator}page=$page")
         // El sitio marca la siguiente pagina con <link rel="next">.
         val hasNext = document.selectFirst("link[rel=next]") != null
         return newHomePageResponse(
@@ -150,14 +164,14 @@ class SoloLatinoProvider : MainAPI() {
     private suspend fun searchPage(query: String, page: Int): List<SearchResponse> {
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
         val separator = if (page > 1) "&page=$page" else ""
-        val document = SoloLatinoNet.requests.get("$mainUrl/buscar?q=$encoded$separator", interceptor = cloudflareKiller).document
+        val document = document("$mainUrl/buscar?q=$encoded$separator")
         return cards(document)
     }
 
     // ---------- load ----------
 
     override suspend fun load(url: String): LoadResponse? {
-        val document = SoloLatinoNet.requests.get(url, interceptor = cloudflareKiller).document
+        val document = document(url)
         val meta = document.schemaData()
         val title = meta?.name ?: document.selectFirst("h1")?.text()?.trim() ?: return null
         val poster = meta?.image ?: document.selectFirst("img.w-44")?.attr("src")

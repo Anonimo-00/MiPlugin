@@ -1,49 +1,42 @@
 package com.anonimo00.sololatino
 
 import com.lagradost.cloudstream3.app
-import com.lagradost.cloudstream3.network.CloudflareKiller
 import com.lagradost.nicehttp.Requests
 import okhttp3.Protocol
 import java.util.concurrent.TimeUnit
 
 /**
- * Capa de red de sololatino.net.
+ * Cliente HTTP de respaldo para sololatino.net.
  *
- * El sitio esta protegido por Cloudflare y necesita dos ajustes que el
- * cliente global de CloudStream no hace:
+ * El sitio esta protegido por Cloudflare con una regla de firewall (error
+ * 1020, "Sorry, you have been blocked") que decide por la huella del cliente:
+ * da igual el user-agent, las cabeceras o la cookie `cf_clearance`, la
+ * respuesta es siempre 403, mientras que la misma url cargada en un
+ * navegador responde 200. Por eso el camino principal es el WebView de
+ * [SoloLatinoWeb].
  *
- *  1. **Una sola instancia de [CloudflareKiller]**. La cookie `cf_clearance`
- *     que se obtiene al resolver el reto se guarda *por instancia*, de modo
- *     que con dos instancias (una en el proveedor y otra en el reproductor)
- *     cada peticion vuelve a abrir un WebView y a resolver el reto desde
- *     cero (hasta 60 s cada vez). Eso es exactamente lo que hacia fallar las
- *     descargas: dos retos por episodio superaban el presupuesto de tiempo
- *     de CloudStream y la descarga se cancelaba sin avisar.
+ * Este cliente se queda como respaldo (por si Cloudflare deja de bloquear a
+ * los clientes scripted) y para las paginas del reproductor que si se pueden
+ * pedir con OkHttp. No se usa [com.lagradost.cloudstream3.network.CloudflareKiller]
+ * a proposito: ese interceptor espera a que aparezca una cookie
+ * `cf_clearance`, que aqui nunca se emite porque no hay reto que resolver, y
+ * por lo tanto se quedaba 60 segundos esperando antes de devolver la pagina
+ * de bloqueo.
  *
- *  2. **Timeouts propios**. El cliente por defecto de CloudStream deja el
- *     `readTimeout` de OkHttp (10 s). Cloudflare tarda mas de 10 s en
- *     contestar cuando decide aplicar el reto, asi que la peticion moria con
- *     `SocketTimeoutException` antes de que `CloudflareKiller` pudiera
- *     intervenir. Ademas se fuerza HTTP/1.1: con HTTP/2 Cloudflare deja la
- *     conexion abierta sin responderHeaders (tarpit) en lugar de devolver el
- *     aviso de error que `CloudflareKiller` sabe resolver.
+ * Ademas tiene timeouts propios: el cliente por defecto de CloudStream deja
+ * el `readTimeout` de OkHttp (10 s), que es poco para este sitio.
  */
 internal object SoloLatinoNet {
     /** Segundos para establecer la conexion. */
     private const val CONNECT_TIMEOUT = 20L
 
-    /** Segundos para leer la respuesta (Cloudflare puede tardar bastante). */
-    private const val READ_TIMEOUT = 45L
-
-    /** Resolutor de retos de Cloudflare, compartido por todo el proveedor. */
-    val cloudflareKiller: CloudflareKiller by lazy { CloudflareKiller() }
+    /** Segundos para leer la respuesta. */
+    private const val READ_TIMEOUT = 30L
 
     /**
      * Cliente HTTP propio. Se deriva del de CloudStream (para heredar la
      * cache, las cabeceras y el user-agent de navegador) pero con timeouts
-     * adecuados y sin limite total de llamada, porque la resolucion del reto
-     * dentro del interceptor puede tardar hasta 60 s y un `callTimeout`
-     * corto mataria la peticion a mitad.
+     * adecuados y sin limite total de llamada.
      */
     val requests: Requests by lazy {
         val client = app.baseClient.newBuilder()

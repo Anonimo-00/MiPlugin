@@ -16,5 +16,6 @@ tools/_expr_*.txt
 tools/_expr_*.js
 tools/cdp*.js
 tools/_balance.js
+tools/_cf*.js
 tools/*.log
 tools/*.png
