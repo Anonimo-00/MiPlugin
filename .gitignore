@@ -10,3 +10,11 @@
 .cxx
 local.properties
 .vscode
+
+# Archivos temporales de depuracion (pueden contener tokens/cookies reales)
+tools/_expr_*.txt
+tools/_expr_*.js
+tools/cdp*.js
+tools/_balance.js
+tools/*.log
+tools/*.png

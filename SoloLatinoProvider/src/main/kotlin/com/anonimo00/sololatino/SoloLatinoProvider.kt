@@ -11,8 +11,6 @@ import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.SearchResponseList
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.TvType
-import com.lagradost.cloudstream3.app
-import com.lagradost.cloudstream3.network.CloudflareKiller
 import com.lagradost.cloudstream3.mainPageOf
 import com.lagradost.cloudstream3.mapper
 import com.lagradost.cloudstream3.newEpisode
@@ -39,8 +37,12 @@ import java.net.URLEncoder
  * reproduccion se resuelven a traves de la API (ver [SoloLatinoPlayer]).
  */
 class SoloLatinoProvider : MainAPI() {
-    /** Resuelve el reto de Cloudflare del sitio (ahora protegido). */
-    private val cloudflareKiller by lazy { CloudflareKiller() }
+    /**
+     * Resuelve el reto de Cloudflare del sitio (ahora protegido). Se
+     * comparte con el reproductor para que la cookie `cf_clearance` se
+     * reutilice y no haya que abrir un WebView por cada peticion.
+     */
+    private val cloudflareKiller get() = SoloLatinoNet.cloudflareKiller
 
     override var mainUrl = "https://sololatino.net"
     override var name = "SoloLatino"
@@ -50,6 +52,13 @@ class SoloLatinoProvider : MainAPI() {
     override val hasDownloadSupport = true
     /** La busqueda abre sesion en el sitio y luego llama a su API: tarda. */
     override val searchTimeoutMs: Long = 30_000
+    /**
+     * Resolver un episodio puede necesitar dos retos de Cloudflare (el del
+     * sitio y el del reproductor), y cada uno tarda hasta un minuto. Con el
+     * limite por defecto de 2 minutos la descarga se cancelaba a medias sin
+     * avisar, asi que se pide el maximo que admite CloudStream (4 minutos).
+     */
+    override val loadLinksTimeoutMs: Long = 240_000
     override val supportedTypes = setOf(
         TvType.Movie,
         TvType.TvSeries,
@@ -110,7 +119,7 @@ class SoloLatinoProvider : MainAPI() {
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val separator = if (request.data.contains("?")) "&" else "?"
-        val document = app.get("$mainUrl/${request.data}${separator}page=$page", interceptor = cloudflareKiller).document
+        val document = SoloLatinoNet.requests.get("$mainUrl/${request.data}${separator}page=$page", interceptor = cloudflareKiller).document
         // El sitio marca la siguiente pagina con <link rel="next">.
         val hasNext = document.selectFirst("link[rel=next]") != null
         return newHomePageResponse(
@@ -141,14 +150,14 @@ class SoloLatinoProvider : MainAPI() {
     private suspend fun searchPage(query: String, page: Int): List<SearchResponse> {
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
         val separator = if (page > 1) "&page=$page" else ""
-        val document = app.get("$mainUrl/buscar?q=$encoded$separator", interceptor = cloudflareKiller).document
+        val document = SoloLatinoNet.requests.get("$mainUrl/buscar?q=$encoded$separator", interceptor = cloudflareKiller).document
         return cards(document)
     }
 
     // ---------- load ----------
 
     override suspend fun load(url: String): LoadResponse? {
-        val document = app.get(url, interceptor = cloudflareKiller).document
+        val document = SoloLatinoNet.requests.get(url, interceptor = cloudflareKiller).document
         val meta = document.schemaData()
         val title = meta?.name ?: document.selectFirst("h1")?.text()?.trim() ?: return null
         val poster = meta?.image ?: document.selectFirst("img.w-44")?.attr("src")

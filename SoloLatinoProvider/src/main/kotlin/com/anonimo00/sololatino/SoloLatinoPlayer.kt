@@ -1,8 +1,6 @@
 package com.anonimo00.sololatino
 
 import com.anonimo00.shared.Embed69
-import com.lagradost.cloudstream3.app
-import com.lagradost.cloudstream3.network.CloudflareKiller
 import com.lagradost.nicehttp.JsonAsString
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -31,13 +29,16 @@ internal data class SoloLatinoLink(
 /**
  * Resolutor de enlaces de sololatino.net.
  *
- * El sitio ya no usa el reproductor `embed69.org` con los enlaces cifrados
- * (POW + AES) que usaba el repositorio de referencia: ahora el flujo es
+ * El sitio esta protegido por Cloudflare y su API (`/api/player-url` y
+ * `/sanctum/csrf-cookie`) esta bloqueada a nivel de firewall (error 1006)
+ * para IPs que no son del navegador. Por eso el flujo actual es:
  *
- *  1. `POST /api/player-url` con el token del boton de servidor. Devuelve la
- *     url del reproductor y su tipo. La peticion va en JSON y necesita la
- *     cabecera `X-SL-Render`, que el sitio calcula con un SHA-256 truncado
- *     (ver [SoloLatinoShield]).
+ *  1. Se descarga la pagina del episodio. Cada boton de servidor trae la
+ *     url ya resuelta en `data-resolved-url` (y su tipo en
+ *     `data-resolved-type`), asi que se puede usar directamente **sin
+ *     tocar la API**. Solo si el boton no trae la url resuelta se recurre a
+ *     `POST /api/player-url`, que exige la cabecera `X-SL-Render` que
+ *     calcula el sitio con un SHA-256 truncado (ver [SoloLatinoShield]).
  *
  *  2. El reproductor real es `player.pelisserieshoy.com`. Su pagina incluye
  *     el token de sesion (`_t`), el identificador del contenido (`_qc`) y un
@@ -59,13 +60,35 @@ internal data class SoloLatinoLink(
  * adicionales (ver [Embed69]).
  */
 internal object SoloLatinoPlayer {
-    private val cloudflareKiller by lazy { CloudflareKiller() }
     private const val BASE = "https://sololatino.net"
     private const val PLAYER = "https://player.pelisserieshoy.com"
+
+    /**
+     * Tiempo total disponible para resolver un episodio. CloudStream corta
+     * `loadLinks` a los 2 minutos por defecto (y a 4 como maximo), asi que
+     * aqui se deja margen: resolver un reto de Cloudflare puede costar 60 s
+     * y hacen falta dos (el del sitio y el del reproductor).
+     */
+    private const val BUDGET_MS = 200_000L
+
+    /** Espera entre intentos de resolver el episodio completo. */
+    private const val RETRY_DELAY_MS = 4_000L
+
+    /** Numero de intentos de resolver el episodio completo. */
+    private const val MAX_ATTEMPTS = 3
+
+    /** Numero de intentos por peticion individual. */
+    private const val MAX_REQUEST_ATTEMPTS = 2
 
     private val TOKEN_REGEX = Regex("""_t\s*=\s*'([^']+)'""")
     private val CONTENT_REGEX = Regex("""_qc\s*=\s*"([^"]*)"""")
     private val SHARDS_REGEX = Regex("""_qk\s*=\s*\[([^\]]*)]""")
+
+    /** Caducidad del token `et=v1.<unix>.<hash>` de las urls resueltas. */
+    private val EXPIRY_REGEX = Regex("""[?&]et=v\d+\.(\d+)\.""")
+
+    /** Segundos de cortesia antes de dar por caducado el token `et`. */
+    private const val EXPIRY_GRACE_SECONDS = 60L
 
     /** Sesion de Laravel: cookie de sesion y token XSRF. */
     private class Session(val cookie: String, val xsrf: String) {
@@ -81,37 +104,139 @@ internal object SoloLatinoPlayer {
      *                (`/serie/.../temporada-1/episodio-1`).
      */
     suspend fun resolve(pageUrl: String): List<SoloLatinoLink> {
-        // Espacia las peticiones para evitar el rate-limit del sitio cuando
-        // se descargan "todos los episodios" seguidos.
-        kotlinx.coroutines.delay((1000L..3000L).random())
-        // Reintenta la resolucion completa: al descargar "todos los episodios"
-        // el sitio aplica rate-limiting y algunas peticiones fallan a la primera.
-        for (attempt in 1..5) {
+        val deadline = System.currentTimeMillis() + BUDGET_MS
+        var best = emptyList<SoloLatinoLink>()
+
+        for (attempt in 1..MAX_ATTEMPTS) {
+            if (System.currentTimeMillis() >= deadline) break
             try {
-                val session = openSession()
-                val page = app.get(pageUrl, headers = session.headers(), interceptor = cloudflareKiller).document
-                val tokens = page.select("button.server-btn[data-player-token]")
-                    .mapNotNull { it.attr("data-player-token").takeIf { token -> token.isNotBlank() } }
-                    .distinct()
-                if (tokens.isEmpty()) {
-                    if (attempt < 5) { kotlinx.coroutines.delay(5000L * attempt); continue }
-                    return emptyList()
-                }
-                val links = LinkedHashMap<String, SoloLatinoLink>()
-                for (token in tokens) {
-                    for (link in resolveToken(token, pageUrl, session)) {
-                        links.putIfAbsent(link.url, link)
-                    }
-                    // Espacia los tokens para no saturar la API.
-                    kotlinx.coroutines.delay(1000L)
-                }
-                if (links.isNotEmpty()) return links.values.toList()
-                if (attempt < 5) { kotlinx.coroutines.delay(5000L * attempt); continue }
+                val links = resolveOnce(pageUrl, deadline)
+                if (links.size > best.size) best = links
+                // En cuanto hay enlaces utilizables se devuelven: seguir
+                // reintentando solo consume el presupuesto y acaba con un
+                // "Enlaces no encontrados" cuando CloudStream corta la carga.
+                if (best.isNotEmpty()) return best
             } catch (e: Exception) {
-                if (attempt < 5) { kotlinx.coroutines.delay(5000L * attempt); continue }
+                // Se reintenta en el siguiente intento.
+            }
+            if (attempt < MAX_ATTEMPTS &&
+                System.currentTimeMillis() + RETRY_DELAY_MS < deadline
+            ) {
+                kotlinx.coroutines.delay(RETRY_DELAY_MS)
             }
         }
-        return emptyList()
+        return best
+    }
+
+    /** Un intento completo de resolucion. */
+    private suspend fun resolveOnce(pageUrl: String, deadline: Long): List<SoloLatinoLink> {
+        var page = fetchPage(pageUrl)
+        var buttons = page.select("button.server-btn")
+
+        // Si el HTML trae urls ya caducadas es una copia vieja del CDN: se
+        // pide una version fresca del documento (con un parametro extra que
+        // evita la cache) para que los tokens `et` sirvan de algo.
+        if (buttons.any { isExpired(it.attr("data-resolved-url")) }) {
+            val fresh = runCatching { fetchPage(cacheBust(pageUrl)) }.getOrNull()
+            if (fresh != null) {
+                page = fresh
+                buttons = fresh.select("button.server-btn")
+            }
+        }
+
+        val links = LinkedHashMap<String, SoloLatinoLink>()
+
+        // 1) Servidores que el sitio ya dejo resueltos en el HTML. No
+        //    necesitan la API (que esta bloqueada por el firewall).
+        for (button in buttons) {
+            val url = button.attr("data-resolved-url").trim()
+            if (url.isEmpty()) continue
+            val type = button.attr("data-resolved-type").trim()
+            val label = button.text().trim().ifEmpty { "Principal" }
+            for (link in resolveUrl(url, type, label, pageUrl)) {
+                links.putIfAbsent(link.url, link)
+            }
+            // El servidor principal suele bastar; si ya hay enlaces no hace
+            // falta seguir gastando tiempo con los demas.
+            if (links.isNotEmpty()) return links.values.toList()
+        }
+
+        // 2) Fallback: la API del sitio, solo para los botones sin url
+        //    resuelta. Se pide primero la pagina (arriba) para que la cookie
+        //    `cf_clearance` de sololatino.net ya este resuelta y estas
+        //    peticiones no vuelvan a abrir un WebView.
+        val tokens = buttons
+            .mapNotNull { it.attr("data-player-token").trim().takeIf { token -> token.isNotBlank() } }
+            .distinct()
+        if (tokens.isEmpty()) return links.values.toList()
+
+        val session = openSession()
+        for (token in tokens) {
+            if (System.currentTimeMillis() >= deadline) break
+            for (link in resolveToken(token, pageUrl, session)) {
+                links.putIfAbsent(link.url, link)
+            }
+        }
+        return links.values.toList()
+    }
+
+    /**
+     * Traduce la url (y el tipo) de un servidor a enlaces reproducibles.
+     */
+    private suspend fun resolveUrl(
+        url: String,
+        type: String,
+        label: String,
+        pageUrl: String,
+    ): List<SoloLatinoLink> {
+        val absolute = when {
+            url.startsWith("//") -> "https:$url"
+            url.startsWith("/") -> "$BASE$url"
+            else -> url
+        }
+        if (absolute.isBlank()) return emptyList()
+        return when {
+            absolute.contains("pelisserieshoy") -> resolvePlayer(absolute, pageUrl)
+
+            absolute.contains("embed69") -> Embed69.resolve(absolute, pageUrl).map {
+                SoloLatinoLink(it.name, it.url, SoloLatinoKind.EMBED, referer = it.referer)
+            }
+
+            type.equals("mp4", true) || absolute.endsWith(".mp4") -> listOf(
+                SoloLatinoLink(label, absolute, SoloLatinoKind.MP4, referer = pageUrl)
+            )
+
+            type.equals("hls", true) || type.equals("m3u8", true) ||
+                absolute.endsWith(".m3u8") -> listOf(
+                SoloLatinoLink(label, absolute, SoloLatinoKind.HLS, referer = pageUrl)
+            )
+
+            else -> emptyList()
+        }
+    }
+
+    /** Descarga la pagina del episodio (con reto de Cloudflare resuelto). */
+    private suspend fun fetchPage(pageUrl: String) =
+        SoloLatinoNet.requests.get(
+            pageUrl,
+            headers = mapOf(
+                "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language" to "es-ES,es;q=0.9",
+            ),
+            interceptor = SoloLatinoNet.cloudflareKiller,
+        ).document
+
+    /** Indica si el token `et` de la url ya ha caducado. */
+    private fun isExpired(url: String): Boolean {
+        val stamp = EXPIRY_REGEX.find(url)?.groupValues?.get(1)?.toLongOrNull() ?: return false
+        val now = System.currentTimeMillis() / 1000
+        return stamp + EXPIRY_GRACE_SECONDS < now
+    }
+
+    /** Anade un parametro aleatorio para saltar la cache del CDN. */
+    private fun cacheBust(url: String): String {
+        val separator = if (url.contains("?")) "&" else "?"
+        return "$url${separator}_sl=${System.currentTimeMillis()}"
     }
 
     /**
@@ -119,7 +244,11 @@ internal object SoloLatinoPlayer {
      * falta la cookie `XSRF-TOKEN` (y su session) para poder llamar a la API.
      */
     private suspend fun openSession(): Session {
-        val response = app.get("$BASE/sanctum/csrf-cookie", interceptor = cloudflareKiller)
+        val response = SoloLatinoNet.requests.get(
+            "$BASE/sanctum/csrf-cookie",
+            headers = mapOf("Accept" to "application/json, text/plain, */*"),
+            interceptor = SoloLatinoNet.cloudflareKiller,
+        )
         val jar = response.headers.values("Set-Cookie")
             .map { it.substringBefore(";").trim() }
             .filter { it.contains("=") }
@@ -131,55 +260,68 @@ internal object SoloLatinoPlayer {
         return Session(jar.joinToString("; "), xsrf)
     }
 
-    /** Resuelve un boton de servidor concreto. */
+    /** Resuelve un boton de servidor concreto a traves de la API. */
     private suspend fun resolveToken(
         token: String,
         pageUrl: String,
         session: Session,
     ): List<SoloLatinoLink> {
-        val response = app.post(
-            "$BASE/api/player-url",
-            headers = mapOf(
-                "Accept" to "application/json",
-                "Content-Type" to "application/json",
-                "X-XSRF-TOKEN" to session.xsrf,
-                "X-SL-Render" to SoloLatinoShield.render(token),
-                "Referer" to pageUrl,
-                "Origin" to BASE,
-            ) + session.headers(),
-            data = null,
-            json = JsonAsString("""{"t":"$token"}"""),
-            interceptor = cloudflareKiller,
-        )
-        val json = runCatching { JSONObject(response.text) }.getOrNull() ?: return emptyList()
-        val url = json.optString("url")
-        val type = json.optString("type")
-        return when {
-            type == "mp4" && url.isNotBlank() -> listOf(
-                SoloLatinoLink("Video", url, SoloLatinoKind.MP4, referer = pageUrl)
-            )
-
-            url.contains("pelisserieshoy") -> resolvePlayer(url, pageUrl)
-
-            // Segundo boton: reproductor EMBED69 (protegido con Anubis).
-            url.contains("embed69") -> Embed69.resolve(url, pageUrl).map {
-                SoloLatinoLink(it.name, it.url, SoloLatinoKind.EMBED, referer = it.referer)
+        for (attempt in 1..MAX_REQUEST_ATTEMPTS) {
+            try {
+                val response = SoloLatinoNet.requests.post(
+                    "$BASE/api/player-url",
+                    headers = mapOf(
+                        "Accept" to "application/json, text/plain, */*",
+                        "Content-Type" to "application/json",
+                        "X-Requested-With" to "XMLHttpRequest",
+                        "X-XSRF-TOKEN" to session.xsrf,
+                        "X-SL-Render" to SoloLatinoShield.render(token),
+                        "Referer" to pageUrl,
+                        "Origin" to BASE,
+                    ) + session.headers(),
+                    data = null,
+                    json = JsonAsString("""{"t":"$token"}"""),
+                    interceptor = SoloLatinoNet.cloudflareKiller,
+                )
+                val json = runCatching { JSONObject(response.text) }.getOrNull()
+                    ?: return emptyList()
+                val url = json.optString("url")
+                val type = json.optString("type")
+                return resolveUrl(url, type, "Principal", pageUrl)
+            } catch (e: Exception) {
+                if (attempt < MAX_REQUEST_ATTEMPTS) {
+                    kotlinx.coroutines.delay(1_000L * attempt)
+                    continue
+                }
             }
-
-            else -> emptyList()
         }
+        return emptyList()
     }
 
     /** Resuelve los servidores que expone el reproductor del sitio. */
     private suspend fun resolvePlayer(playerUrl: String, pageUrl: String): List<SoloLatinoLink> {
-        val html = app.get(
-            playerUrl,
-            headers = mapOf(
-                "Referer" to pageUrl,
-                "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            ),
-            interceptor = cloudflareKiller,
-        ).text
+        // Obtener pagina del reproductor con reintentos.
+        var html = ""
+        for (attempt in 1..MAX_REQUEST_ATTEMPTS) {
+            try {
+                html = SoloLatinoNet.requests.get(
+                    playerUrl,
+                    headers = mapOf(
+                        "Referer" to pageUrl,
+                        "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    ),
+                    interceptor = SoloLatinoNet.cloudflareKiller,
+                ).text
+                if (html.isNotEmpty()) break
+            } catch (e: Exception) {
+                if (attempt < MAX_REQUEST_ATTEMPTS) {
+                    kotlinx.coroutines.delay(1_000L * attempt)
+                    continue
+                }
+                return emptyList()
+            }
+        }
+        if (html.isEmpty()) return emptyList()
 
         val sessionToken = TOKEN_REGEX.find(html)?.groupValues?.get(1) ?: return emptyList()
         val contentId = CONTENT_REGEX.find(html)?.groupValues?.get(1) ?: return emptyList()
@@ -206,35 +348,74 @@ internal object SoloLatinoPlayer {
             "Content-Type" to "application/x-www-form-urlencoded;charset=UTF-8",
         )
 
-        val list = runCatching { JSONObject(playerPost(headers, mapOf("a" to "1") + common)) }
-            .getOrNull()
-            ?: return emptyList()
+        // Iniciar reproduccion (a=1) con reintentos.
+        var started = false
+        for (attempt in 1..MAX_REQUEST_ATTEMPTS) {
+            try {
+                JSONObject(playerPost(headers, mapOf("a" to "1") + common))
+                started = true
+                break
+            } catch (e: Exception) {
+                if (attempt < MAX_REQUEST_ATTEMPTS) {
+                    kotlinx.coroutines.delay(1_000L * attempt)
+                    continue
+                }
+            }
+        }
+        if (!started) return emptyList()
 
-        // El sitio marca la reproduccion como iniciada antes de resolver el servidor.
-        playerPost(headers, mapOf("a" to "click", "ts" to "1") + common)
+        // Marcar reproduccion como iniciada (a=click). No es imprescindible,
+        // asi que un fallo aqui no debe tumbar la resolucion.
+        runCatching { playerPost(headers, mapOf("a" to "click", "ts" to "1") + common) }
+
+        // Obtener lista de servidores (a=1) con reintentos.
+        var list: JSONObject? = null
+        for (attempt in 1..MAX_REQUEST_ATTEMPTS) {
+            try {
+                list = JSONObject(playerPost(headers, mapOf("a" to "1") + common))
+                break
+            } catch (e: Exception) {
+                if (attempt < MAX_REQUEST_ATTEMPTS) {
+                    kotlinx.coroutines.delay(1_000L * attempt)
+                    continue
+                }
+            }
+        }
+        if (list == null) return emptyList()
 
         val links = LinkedHashMap<String, SoloLatinoLink>()
-        for ((language, servers) in serversByLanguage(list)) {
+        for ((language, servers) in serversByLanguage(list!!)) {
             for (index in 0 until servers.length()) {
                 val server = servers.optJSONArray(index) ?: continue
                 val label = server.optString(0)
                 val id = server.optString(1)
                 if (id.isBlank()) continue
 
-                val resolved = runCatching {
-                    JSONObject(playerPost(headers, mapOf("a" to "2", "v" to id) + common))
-                }.getOrNull() ?: continue
+                // Resolver servidor con reintentos (a=2 devuelve la `sig`).
+                var resolved: JSONObject? = null
+                for (attempt in 1..MAX_REQUEST_ATTEMPTS) {
+                    try {
+                        resolved = JSONObject(playerPost(headers, mapOf("a" to "2", "v" to id) + common))
+                        break
+                    } catch (e: Exception) {
+                        if (attempt < MAX_REQUEST_ATTEMPTS) {
+                            kotlinx.coroutines.delay(1_000L * attempt)
+                            continue
+                        }
+                    }
+                }
+                val json = resolved ?: continue
 
-                val type = resolved.optString("type")
-                val direct = resolved.optString("u")
-                val signature = resolved.optString("sig")
+                val type = json.optString("type")
+                val direct = json.optString("u")
+                val signature = json.optString("sig")
                 when {
                     // Reproductor embebido: el propio sitio lo mete en un iframe.
-                    type == "iframe" && resolved.optString("url").isNotBlank() -> links.putIfAbsent(
-                        resolved.optString("url"),
+                    type == "iframe" && json.optString("url").isNotBlank() -> links.putIfAbsent(
+                        json.optString("url"),
                         SoloLatinoLink(
                             "$language [$label]",
-                            resolved.optString("url"),
+                            json.optString("url"),
                             SoloLatinoKind.MP4,
                             referer = playerUrl,
                         ),
@@ -281,11 +462,11 @@ internal object SoloLatinoPlayer {
     private suspend fun playerPost(
         headers: Map<String, String>,
         data: Map<String, String>,
-    ): String = app.post(
+    ): String = SoloLatinoNet.requests.post(
         "$PLAYER/s.php",
         headers = headers,
         data = data,
-        interceptor = cloudflareKiller,
+        interceptor = SoloLatinoNet.cloudflareKiller,
     ).text
 
     /** Codifica un valor para un cuerpo `application/x-www-form-urlencoded`. */
