@@ -271,12 +271,24 @@ internal object SoloLatinoWeb {
      * inside an iframe it serves the real player. Because the iframe has the
      * same origin as the page that contains it, its content can be read from
      * here.
+     *
+     * With [sandboxed] the iframe gets `sandbox="allow-same-origin"`: the
+     * player checks that it is embedded in sololatino.net and, when it is
+     * not, it replaces its own page with a "blocked" notice (that is what
+     * happened when the iframe was loaded from the player's own origin). The
+     * sandbox keeps the origin of the iframe (so it can still be read from
+     * here) but does not run its scripts, so the page stays intact.
      */
-    internal suspend fun loadIframe(origin: String, url: String): Boolean {
+    internal suspend fun loadIframe(
+        origin: String,
+        url: String,
+        sandboxed: Boolean = false,
+    ): Boolean {
         val web = ensureView()
+        val sandbox = if (sandboxed) " sandbox=\"allow-same-origin\"" else ""
         val html = "<!doctype html><html><head><meta charset=\"utf-8\"></head>" +
             "<body style=\"margin:0;background:#000\">" +
-            "<iframe id=\"player\" src=\"${escapeAttribute(url)}\" " +
+            "<iframe id=\"player\" src=\"${escapeAttribute(url)}\"$sandbox " +
             "style=\"border:0;width:100%;height:100vh\"></iframe>" +
             "</body></html>"
         val deferred = CompletableDeferred<Boolean>()
@@ -515,9 +527,13 @@ internal class SoloLatinoBrowser internal constructor() {
      * as a normal page it answers 302 and sends the visitor to google.com.
      * As the iframe has the same origin as the page that contains it, its
      * content can be read from here.
+     *
+     * The iframe is sandboxed (without scripts) because the player refuses to
+     * work when it is not embedded in sololatino.net and replaces its own
+     * page with a notice when that happens.
      */
     suspend fun loadPlayerIframe(origin: String, url: String): String {
-        if (!SoloLatinoWeb.loadIframe(origin, url)) {
+        if (!SoloLatinoWeb.loadIframe(origin, url, sandboxed = true)) {
             throw SoloLatinoBlockedException("No se pudo cargar el reproductor $url")
         }
         // Se espera a que el iframe termine de cargarse.

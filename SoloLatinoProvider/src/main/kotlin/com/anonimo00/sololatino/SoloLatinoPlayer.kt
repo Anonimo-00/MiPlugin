@@ -91,6 +91,15 @@ internal object SoloLatinoPlayer {
     )
 
     /**
+     * Resultado de resolver un episodio: los enlaces encontrados y el motivo
+     * por el que fallo cada servidor que no se pudo resolver.
+     */
+    private class Resolution(
+        val links: List<SoloLatinoLink>,
+        val failures: Map<String, String>,
+    )
+
+    /**
      * Resuelve todos los servidores de una pelicula o de un episodio.
      *
      * Si no se encuentra nada se lanza un error con el motivo: devolver una
@@ -102,12 +111,16 @@ internal object SoloLatinoPlayer {
      */
     suspend fun resolve(pageUrl: String): List<SoloLatinoLink> {
         var error: Throwable? = null
+        val failures = LinkedHashMap<String, String>()
         // Camino principal: todo desde el navegador.
         val web = runCatching { resolveWeb(pageUrl) }.onFailure {
             error = it
             android.util.Log.w(SoloLatinoWeb.TAG, "Fallo al resolver con el navegador: ${it.message}")
-        }.getOrDefault(emptyList())
-        if (web.isNotEmpty()) return web
+        }.getOrNull()
+        if (web != null) {
+            failures.putAll(web.failures)
+            if (web.links.isNotEmpty()) return web.links
+        }
 
         // Respaldo: cliente HTTP normal, por si Cloudflare deja de bloquear a
         // los clientes que no son navegadores.
@@ -117,14 +130,19 @@ internal object SoloLatinoPlayer {
         }.getOrDefault(emptyList())
         if (http.isNotEmpty()) return http
 
-        val detail = error?.message?.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
+        val reasons = failures.entries.joinToString("; ") { "${it.key}: ${it.value}" }
+        val detail = when {
+            error?.message?.isNotBlank() == true -> ": ${error.message}"
+            reasons.isNotBlank() -> ": $reasons"
+            else -> ""
+        }
         throw IllegalStateException("No se han encontrado enlaces en $pageUrl$detail")
     }
 
     // ------------------------------------------------------------------ web
 
     /** Resuelve el episodio haciendo todo desde dentro del navegador. */
-    private suspend fun resolveWeb(pageUrl: String): List<SoloLatinoLink> =
+    private suspend fun resolveWeb(pageUrl: String): Resolution =
         SoloLatinoWeb.withBrowser { browser ->
             val html = browser.html(pageUrl)
             val buttons = Jsoup.parse(html).select("button.server-btn")
@@ -134,16 +152,29 @@ internal object SoloLatinoPlayer {
                 "servidores: " + servers.joinToString { "${it.label}=${it.url.take(70)}" }
             )
             val links = LinkedHashMap<String, SoloLatinoLink>()
+            val failures = LinkedHashMap<String, String>()
             for (server in servers) {
                 if (server.url.isBlank()) continue
-                for (link in resolveWebUrl(browser, server, pageUrl)) {
-                    links.putIfAbsent(link.url, link)
+                // Cada servidor se prueba por separado: si uno falla (el
+                // reproductor principal puede estar bloqueado) los demas
+                // siguen dando enlaces.
+                try {
+                    for (link in resolveWebUrl(browser, server, pageUrl)) {
+                        links.putIfAbsent(link.url, link)
+                    }
+                } catch (e: Exception) {
+                    val reason = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                    failures[server.label] = reason
+                    android.util.Log.w(
+                        SoloLatinoWeb.TAG,
+                        "servidor ${server.label} falló: $reason",
+                    )
                 }
                 // El servidor principal suele bastar; si ya hay enlaces no hace
                 // falta seguir gastando tiempo con los demas.
-                if (links.isNotEmpty()) return@withBrowser links.values.toList()
+                if (links.isNotEmpty()) return@withBrowser Resolution(links.values.toList(), failures)
             }
-            links.values.toList()
+            Resolution(links.values.toList(), failures)
         }
 
     /**
@@ -250,6 +281,12 @@ internal object SoloLatinoPlayer {
      * Resuelve el reproductor propio del sitio (`re.sololatino.net`). Se
      * carga en el navegador y se busca el video (o su playlist) dentro de la
      * pagina.
+     *
+     * La pagina de este servidor es unmenu con los reproductores de terceros
+     * (Streamtape, Watchsb, Abyssplayer...) en un `onclick`, no un video
+     * directo. Ademas, los ids que da el sitio van desplazados un capitulo
+     * (el capitulo 18 de Sword Art Online 2 sirve el video del 17), asi que
+     * sus enlaces no se usan: se devolverian enlaces del episode anterior.
      */
     private suspend fun resolveFembed(
         browser: SoloLatinoBrowser,
@@ -279,6 +316,13 @@ internal object SoloLatinoPlayer {
             SoloLatinoWeb.TAG,
             "enlaces del reproductor del sitio: " + links.size,
         )
+        if (links.isEmpty() && document.select("[onclick*=go_to_player]").isNotEmpty()) {
+            android.util.Log.w(
+                SoloLatinoWeb.TAG,
+                "El reproductor del sitio solo ofrece reproductores de terceros y sus ids " +
+                    "van desplazados un capitulo: no se usan",
+            )
+        }
         return links.values.toList()
     }
 
@@ -289,16 +333,14 @@ internal object SoloLatinoPlayer {
     ): List<SoloLatinoLink> {
         // El reproductor solo sirve su pagina si va dentro de un iframe (si se
         // abre como pagina normal responde 302 y manda a google.com), asi que
-        // se carga en un iframe del mismo origen.
+        // se carga en un iframe del mismo origen. El iframe va sandboxado (sin
+        // scripts) porque el reproductor se bloquea a si mismo cuando no
+        // detecta que esta embebido en sololatino.net.
         val html = browser.loadPlayerIframe(playerOrigin(playerUrl), playerUrl)
         val plan = playerPlan(html)
-        if (plan == null) {
-            android.util.Log.w(
-                SoloLatinoWeb.TAG,
-                "El reproductor no trae los tokens (${html.length} chars): " + html.take(300),
+            ?: throw IllegalStateException(
+                "el reproductor no ha devuelto los tokens (${html.length} chars)",
             )
-            return emptyList()
-        }
         val common = playerParams(plan)
 
         // Iniciar la reproduccion y marcarla como vista (a=click no es

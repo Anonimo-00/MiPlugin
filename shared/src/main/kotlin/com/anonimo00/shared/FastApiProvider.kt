@@ -1,5 +1,6 @@
 package com.anonimo00.shared
 
+import android.util.Log
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.fasterxml.jackson.core.type.TypeReference
@@ -24,6 +25,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import kotlinx.coroutines.CancellationException
 import java.net.URLEncoder
 
 // ------------------------------------------------------------------- modelos
@@ -124,6 +126,12 @@ internal data class ApiTaxonomy(
 abstract class FastApiProvider : MainAPI() {
     /** La API responde rapido: se puede usar en la busqueda rapida de la app. */
     override val hasQuickSearch = true
+    /**
+     * Margen para la carga de enlaces: la entrada puede traer varios
+     * reproductores y cada uno se resuelve por separado (el de vimeos, que
+     * hay que desempaquetar, suele ser el mas lento).
+     */
+    override val loadLinksTimeoutMs: Long = 180_000
     /** Url del sitio (sin barra final). */
     protected abstract val siteUrl: String
 
@@ -161,13 +169,19 @@ abstract class FastApiProvider : MainAPI() {
 
     /** Nombres de los generos, que la API devuelve como identificadores. */
     private suspend fun genreNames(): Map<Int, String> {
-        val html = app.get(siteUrl).text
+        val html = runCatching { app.get(siteUrl).text }.getOrElse {
+            Log.w(name, "No se pudo leer la pagina del sitio para los generos: ${it.message}")
+            return emptyMap()
+        }
         val json = GENRES_REGEX.find(html)?.groupValues?.get(1) ?: return emptyMap()
         return runCatching {
             mapper.readValue(json, object : TypeReference<Map<Int, ApiTaxonomy>>() {})
-        }.getOrNull()?.mapNotNull { (id, tax) ->
+        }.getOrElse {
+            Log.w(name, "El mapa de generos del sitio no es un JSON valido: ${it.message}")
+            emptyMap()
+        }.mapNotNull { (id, tax) ->
             tax.name?.let { id to it }
-        }?.toMap() ?: emptyMap()
+        }.toMap()
     }
 
     // ---------- busqueda ----------
@@ -195,7 +209,11 @@ abstract class FastApiProvider : MainAPI() {
         val response = app.get(
             "$apiBase/search?q=$encoded&postType=any&postsPerPage=$POSTS_PER_PAGE&page=$page"
         )
-        val posts = response.parsedSafe<ApiPostsResponse>()?.data?.posts ?: return emptyList()
+        val posts = response.parsedSafe<ApiPostsResponse>()?.data?.posts
+        if (posts == null) {
+            Log.w(name, "La busqueda \"$query\" no devolvio datos utilizables (codigo ${response.code})")
+            return emptyList()
+        }
         return posts.mapNotNull { it.toSearchResponse() }
     }
 
@@ -211,6 +229,9 @@ abstract class FastApiProvider : MainAPI() {
                 "&postType=$postType&postsPerPage=24"
         )
         val data = response.parsedSafe<ApiPostsResponse>()?.data
+        if (data == null) {
+            Log.w(name, "El listado ${request.data} (pagina $page) no devolvio datos utilizables (codigo ${response.code})")
+        }
         val list = data?.posts?.mapNotNull { it.toSearchResponse() } ?: emptyList()
         val current = data?.pagination?.current_page ?: 1
         val last = data?.pagination?.last_page ?: 1
@@ -255,14 +276,21 @@ abstract class FastApiProvider : MainAPI() {
 
     /** Episodios de una serie (o de un anime). */
     private suspend fun episodesOf(show: ApiPost): List<com.lagradost.cloudstream3.Episode> {
-        val showId = show.id ?: return emptyList()
+        val showId = show.id ?: run {
+            Log.w(name, "La entrada \"${show.title}\" no tiene id, no se pueden pedir sus episodios")
+            return emptyList()
+        }
         val seasons = fetchSeasons(showId)
         val episodes = mutableListOf<com.lagradost.cloudstream3.Episode>()
         for (season in seasons) {
             val response = app.get(
                 "$apiBase/single/episodes/list?_id=$showId&season=$season&page=1&postsPerPage=100"
             )
-            val posts = response.parsedSafe<ApiPostsResponse>()?.data?.posts ?: continue
+            val posts = response.parsedSafe<ApiPostsResponse>()?.data?.posts
+            if (posts == null) {
+                Log.w(name, "No se pudieron leer los episodios de la temporada $season (codigo ${response.code})")
+                continue
+            }
             for (post in posts) {
                 val slug = post.slug ?: continue
                 episodes += newEpisode(urlOf("episodes", slug)) {
@@ -275,6 +303,9 @@ abstract class FastApiProvider : MainAPI() {
                 }
             }
         }
+        if (episodes.isEmpty()) {
+            Log.w(name, "La entrada \"${show.title}\" no devolvio ningun episodio")
+        }
         return episodes
     }
 
@@ -282,14 +313,22 @@ abstract class FastApiProvider : MainAPI() {
         val response = app.get(
             "$apiBase/single/episodes/list?_id=$showId&season=1&page=1&postsPerPage=100"
         )
-        val data = response.parsedSafe<ApiPostsResponse>()?.data ?: return listOf(1)
+        val data = response.parsedSafe<ApiPostsResponse>()?.data
+        if (data == null) {
+            Log.w(name, "No se pudieron leer las temporadas de la entrada $showId (codigo ${response.code})")
+            return listOf(1)
+        }
         val seasons = data.seasons.mapNotNull { it.toIntOrNull() }.distinct().sorted()
         return seasons.ifEmpty { listOf(1) }
     }
 
     private suspend fun fetchSingle(postType: String, slug: String): ApiPost? {
         val response = app.get("$apiBase/single/$postType?slug=$slug&postType=$postType")
-        return response.parsedSafe<ApiSingleResponse>()?.data
+        val post = response.parsedSafe<ApiSingleResponse>()?.data
+        if (post == null) {
+            Log.w(name, "No se pudo leer la ficha $postType/$slug (codigo ${response.code})")
+        }
+        return post
     }
 
     // ---------- enlaces ----------
@@ -308,18 +347,34 @@ abstract class FastApiProvider : MainAPI() {
                 .parsedSafe<ApiEpisodeResponse>()?.data?.episode?.id
         } else {
             fetchSingle(postType, slug)?.id
-        } ?: return false
+        }
+        if (postId == null) {
+            Log.w(name, "No se encontro el id de la entrada $data, no hay reproductores que pedir")
+            return false
+        }
 
-        val player = app.get("$apiBase/player?postId=$postId&demo=0")
-            .parsedSafe<ApiPlayerResponse>()?.data ?: return false
+        val response = app.get("$apiBase/player?postId=$postId&demo=0")
+        val player = response.parsedSafe<ApiPlayerResponse>()?.data
+        if (player == null) {
+            Log.w(name, "La API no devolvio los reproductores de $data (codigo ${response.code})")
+            return false
+        }
+        if (player.embeds.isEmpty()) {
+            Log.w(name, "La entrada $data no tiene ningun reproductor")
+            return false
+        }
 
         var found = false
         for (embed in player.embeds) {
-            val url = embed.url ?: continue
-            // Hay reproductores whose el dominio esta caducado (la.movie), se
-            // descartan para no ensuciar la lista.
-            if (!url.startsWith("http")) continue
-            found = true
+            val raw = embed.url?.takeIf { it.isNotBlank() } ?: continue
+            // La API devuelve algunos reproductores como ruta relativa (por
+            // ejemplo "/embed.html?v=1"): hay que resolverlas contra el sitio,
+            // si no se descartan y la entrada se queda sin enlaces.
+            val url = if (raw.startsWith("http")) {
+                raw
+            } else {
+                siteUrl.trimEnd('/') + "/" + raw.trimStart('/')
+            }
 
             val name = listOfNotNull(
                 embed.lang?.takeIf { it.isNotBlank() },
@@ -329,8 +384,18 @@ abstract class FastApiProvider : MainAPI() {
             if (url.contains("vimeos.net")) {
                 // vimeos lleva el m3u8 cifrado con P.A.C.K.E.R: hay que
                 // desempaquetarlo para playable la playlist.
-                val media = Vimeos.resolve(url, data)
-                if (media == null) continue
+                val media = try {
+                    Vimeos.resolve(url, data)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(name, "Fallo al resolver el reproductor de vimeos $url: ${e.message}")
+                    null
+                }
+                if (media == null) {
+                    Log.w(name, "El reproductor de vimeos $url no devolvio ninguna fuente")
+                    continue
+                }
                 callback.invoke(
                     newExtractorLink(name, name, media.m3u8, ExtractorLinkType.M3U8) {
                         this.referer = "https://vimeos.net/"
@@ -339,9 +404,27 @@ abstract class FastApiProvider : MainAPI() {
                 for ((language, subtitle) in media.subtitles) {
                     subtitleCallback.invoke(SubtitleFile(language, subtitle))
                 }
+                found = true
             } else {
-                loadExtractor(url, data, subtitleCallback, callback)
+                // loadExtractor devuelve false cuando ningun extractor sabe
+                // resolver esa url: hay que echarle el fallo al log para no
+                // dejar la lista de enlaces vacia sin explicacion.
+                val loaded = try {
+                    loadExtractor(url, data, subtitleCallback, callback)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(name, "Fallo al resolver el reproductor $url: ${e.message}")
+                    false
+                }
+                if (!loaded) {
+                    Log.w(name, "Ningun extractor pudo resolver el reproductor $url")
+                }
+                found = loaded || found
             }
+        }
+        if (!found) {
+            Log.w(name, "No se obtuvo ningun enlace para $data")
         }
         return found
     }

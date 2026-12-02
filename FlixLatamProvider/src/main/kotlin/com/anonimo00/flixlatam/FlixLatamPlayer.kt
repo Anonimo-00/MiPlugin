@@ -28,6 +28,9 @@ internal data class FlixLatamLink(
 internal object FlixLatamPlayer {
     private const val BASE = "https://flixlatam.com"
 
+    /** Id del contenido en el formato antiguo (`embed.php?customid=<id>`). */
+    private val CUSTOM_ID_REGEX = Regex("""customid=([^&"']+)""")
+
     /**
      * Resuelve los servidores de una pelicula o de un episodio.
      *
@@ -36,16 +39,38 @@ internal object FlixLatamPlayer {
      */
     suspend fun resolve(pageUrl: String): List<FlixLatamLink> {
         val page = app.get(pageUrl).document
-        // El sitio cambio el reproductor: antes era `/vidurl/<id>/` y ahora
-        // apunta directamente a `https://embed69.org/f/<id>/`. Se aceptan los dos.
+        // El sitio ha usado varias formas de reproductor: `/vidurl/<id>/`,
+        // `embed69.org/f/<id>/` y, en las series mas antiguas,
+        // `xupalace.org/embed.php?customid=<id>` (que redirige a embed69).
+        // Se aceptan todas y se normalizan al formato de embed69.
         val playerPath = page
-            .selectFirst("iframe[src*=/vidurl/], iframe[src*='embed69.org/f/']")
+            .selectFirst(
+                "iframe[src*=/vidurl/], iframe[src*='embed69.org/f/'], " +
+                    "iframe[src*='embed.php?customid='], iframe[src*='xupalace.org']",
+            )
             ?.attr("src")
             ?.takeIf { it.isNotBlank() }
-            ?: return emptyList()
-        val playerUrl = if (playerPath.startsWith("http")) playerPath else "$BASE$playerPath"
-        return Embed69.resolve(playerUrl, pageUrl).map {
+            ?: throw IllegalStateException("No se ha encontrado el reproductor en $pageUrl")
+        val playerUrl = normalizePlayer(playerPath)
+        val links = Embed69.resolve(playerUrl, pageUrl).map {
             FlixLatamLink(it.name, it.url, it.referer)
         }
+        if (links.isEmpty()) {
+            throw IllegalStateException(
+                "El reproductor $playerUrl no ha devuelto ningun servidor",
+            )
+        }
+        return links
+    }
+
+    /**
+     * Convierte la url del reproductor al formato de embed69 (`/f/<id>`), que
+     * es el que sabe resolver [Embed69].
+     */
+    private fun normalizePlayer(url: String): String {
+        val absolute = if (url.startsWith("http")) url else "$BASE$url"
+        val customId = CUSTOM_ID_REGEX.find(absolute)?.groupValues?.get(1)
+        if (!customId.isNullOrBlank()) return "https://embed69.org/f/$customId"
+        return absolute
     }
 }
