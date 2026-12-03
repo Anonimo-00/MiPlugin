@@ -135,6 +135,31 @@ internal object SoloLatinoWeb {
     @Volatile
     private var alternativeUserAgent = false
 
+    /**
+     * Marca que la pagina actual hay que volver a cargarla.
+     *
+     * Se usa cuando cambia el user-agent: la pagina que hay cargada se
+     * sirvio con el user-agent viejo, asi que leer su DOM no sirve de nada
+     * (es el que rechazaba al navegador).
+     */
+    @Volatile
+    internal var forceReload = false
+
+    /**
+     * Normaliza una url para poder compararla con otra.
+     *
+     * El sitio responde igual a `/buscar?q=x` y a `/buscar/?q=x`, asi que la
+     * barra final se quita y los parametros se ordenan.
+     */
+    internal fun normalizeUrl(url: String): String {
+        val noHash = url.substringBefore("#")
+        val mark = noHash.indexOf('?')
+        val base = (if (mark >= 0) noHash.substring(0, mark) else noHash).trimEnd('/')
+        val query = if (mark >= 0) noHash.substring(mark + 1) else ""
+        val params = query.split('&').filter { it.isNotBlank() }.sorted().joinToString("&")
+        return if (params.isEmpty()) base else "$base?$params"
+    }
+
     /** User-agent con el que se abre el navegador. */
     private fun currentUserAgent(): String {
         userAgent?.let { return it }
@@ -157,6 +182,9 @@ internal object SoloLatinoWeb {
         alternativeUserAgent = true
         userAgent = DESKTOP_USER_AGENT
         view?.settings?.userAgentString = DESKTOP_USER_AGENT
+        // La pagina que hay cargada se sirvio con el user-agent viejo: hay que
+        // cargarla otra vez, si no se volveria a leer la pagina rechazada.
+        forceReload = true
         Log.w(TAG, "Se prueba con el user-agent de escritorio")
     }
 
@@ -294,6 +322,12 @@ internal object SoloLatinoWeb {
         // The page that is loaded right now: if it is still the same one when
         // the new page finishes, the load did not happen.
         val previous = runCatching { decode(evalRaw("location.href")) }.getOrNull().orEmpty()
+        // Identificador del documento actual: cambia en cada navegacion, asi
+        // que sirve para saber que la pagina se ha vuelto a cargar (por
+        // ejemplo, cuando cambia el user-agent).
+        val previousDoc = runCatching {
+            decode(evalRaw("String(performance.timeOrigin||0)"))
+        }.getOrNull().orEmpty()
         withContext(Dispatchers.Main) {
             if (headers.isEmpty()) web.loadUrl(url) else web.loadUrl(url, headers)
         }
@@ -301,23 +335,42 @@ internal object SoloLatinoWeb {
         val deadline = started + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             delay(150)
+            // Documento actual, url y estado, todo en una sola llamada.
             val state = runCatching {
-                decode(evalRaw("location.href + '|' + document.readyState"))
+                decode(
+                    evalRaw(
+                        "String(performance.timeOrigin||0)+" +
+                            "String.fromCharCode(1)+location.href+" +
+                            "String.fromCharCode(1)+document.readyState",
+                    ),
+                )
             }.getOrNull().orEmpty()
-            val separator = state.lastIndexOf('|')
-            if (separator <= 0) continue
-            val href = state.substring(0, separator)
-            val ready = state.substring(separator + 1)
+            val parts = state.split('\u0001')
+            if (parts.size < 3) continue
+            val docId = parts[0]
+            val href = parts[1]
+            val ready = parts[2]
             val parsed = ready == "interactive" || ready == "complete"
             if (!parsed) continue
-            if (href == target || href.startsWith(target)) {
-                origin = originOf(href)
-                Log.d(TAG, "load ok (${System.currentTimeMillis() - started} ms): $url")
-                return true
+            if (normalizeUrl(href) == normalizeUrl(target)) {
+                // Con una recarga explicita hay que esperar al documento
+                // nuevo: si no, se leeria el viejo (el que habia rechazado al
+                // navegador).
+                val reloaded = docId.isNotBlank() && docId != previousDoc
+                if (!forceReload || reloaded || System.currentTimeMillis() - started > 3_000) {
+                    origin = originOf(href)
+                    Log.d(TAG, "load ok (${System.currentTimeMillis() - started} ms): $url")
+                    return true
+                }
+                continue
             }
             // The page has redirected somewhere else (the player does that):
             // it is valid as long as it is not the page that was loaded before.
-            if (href.isNotBlank() && href != previous && href != "about:blank") {
+            if (
+                href.isNotBlank() &&
+                normalizeUrl(href) != normalizeUrl(previous) &&
+                href != "about:blank"
+            ) {
                 origin = originOf(href)
                 Log.d(TAG, "load ok (${System.currentTimeMillis() - started} ms, redirige a $href): $url")
                 return true
@@ -353,7 +406,7 @@ internal object SoloLatinoWeb {
         while (System.currentTimeMillis() < deadline) {
             delay(250)
             val current = runCatching { decode(evalRaw("location.href")) }.getOrNull().orEmpty()
-            if (current.startsWith(target) || current.contains(path)) {
+            if (normalizeUrl(current) == normalizeUrl(target) || current.contains(path)) {
                 arrived = true
                 break
             }
@@ -555,15 +608,15 @@ internal class SoloLatinoBrowser internal constructor() {
      * of those urls. In that case the page is loaded as a navigation and the
      * rendered DOM is used.
      */
-    suspend fun html(url: String): String {
+    suspend fun html(url: String, waitSelector: String? = null): String {
         ensureOrigin(url)
         // If the page is already loaded (it had to be loaded as a navigation
         // because the site only answers that route to navigations), its DOM
         // is used directly: asking for it again with `fetch` fails.
         val current = SoloLatinoWeb.pageUrl()
         val target = url.substringBefore("#")
-        if (current.startsWith(target)) {
-            val dom = readStableDom()
+        if (SoloLatinoWeb.normalizeUrl(current) == SoloLatinoWeb.normalizeUrl(target)) {
+            val dom = readStableDom(waitSelector)
             if (dom.isNotBlank()) {
                 Log.d(SoloLatinoWeb.TAG, "html ya cargado (${dom.length} chars): $url")
                 checkBlocked(dom, url)
@@ -583,7 +636,7 @@ internal class SoloLatinoBrowser internal constructor() {
             SoloLatinoWeb.TAG,
             "html ${response.status} con fetch, se repite como navegacion: $url",
         )
-        val dom = runCatching { navigateAndRead(url) }.getOrNull().orEmpty()
+        val dom = runCatching { navigateAndRead(url, waitSelector) }.getOrNull().orEmpty()
         if (dom.isNotBlank()) {
             Log.d(SoloLatinoWeb.TAG, "html navegacion ok (${dom.length} chars): $url")
             checkBlocked(dom, url)
@@ -622,9 +675,9 @@ internal class SoloLatinoBrowser internal constructor() {
     }
 
     /** Loads [url] as a real navigation and returns the rendered DOM. */
-    private suspend fun navigateAndRead(url: String): String {
+    private suspend fun navigateAndRead(url: String, waitSelector: String? = null): String {
         if (!SoloLatinoWeb.navigateReal(url)) return ""
-        return readStableDom()
+        return readStableDom(waitSelector)
     }
 
     /**
@@ -632,19 +685,37 @@ internal class SoloLatinoBrowser internal constructor() {
      *
      * Some pages (the search engine, for example) paint their results with
      * javascript: reading the DOM as soon as the document is parsed gives an
-     * empty page.
+     * empty page. When [waitSelector] is given, the page is waited for until
+     * that element appears.
      */
-    private suspend fun readStableDom(): String {
+    private suspend fun readStableDom(waitSelector: String? = null): String {
         var last = ""
-        val deadline = System.currentTimeMillis() + 6_000
+        var stable = 0
+        val deadline = System.currentTimeMillis() + 8_000
         while (System.currentTimeMillis() < deadline) {
             val dom = runCatching { eval("document.documentElement.outerHTML") }
                 .getOrNull().orEmpty()
-            if (dom.isNotBlank() && dom == last) return dom
-            last = dom
+            if (dom.isNotBlank()) {
+                if (dom == last) stable++ else stable = 0
+                last = dom
+                if (waitSelector == null) {
+                    if (stable >= 1) return dom
+                } else if (hasElement(waitSelector)) {
+                    Log.d(SoloLatinoWeb.TAG, "elemento encontrado ($waitSelector)")
+                    return dom
+                }
+            }
             delay(350)
         }
         return last
+    }
+
+    /** Says if the loaded page has an element that matches [selector]. */
+    private suspend fun hasElement(selector: String): Boolean {
+        val count = runCatching {
+            eval("document.querySelectorAll(${JSONObject.quote(selector)}).length")
+        }.getOrNull().orEmpty().trim()
+        return count.toIntOrNull()?.let { it > 0 } ?: false
     }
 
     /**
@@ -806,7 +877,10 @@ internal class SoloLatinoBrowser internal constructor() {
     /** Makes sure a page of the same origin as [url] is loaded. */
     private suspend fun ensureOrigin(url: String) {
         val target = originOf(url)
-        if (SoloLatinoWeb.origin == target) return
+        // Con `forceReload` la pagina se carga otra vez aunque el origen sea
+        // el mismo: hace falta cuando cambia el user-agent, porque la pagina
+        // que hay cargada se sirvio con el antiguo.
+        if (SoloLatinoWeb.origin == target && !SoloLatinoWeb.forceReload) return
         // The page that is asked for is loaded directly (and not the
         // homepage): its DOM is what is needed and loading two pages made the
         // resolution of an episode take more than 30 seconds, which is the
@@ -815,6 +889,7 @@ internal class SoloLatinoBrowser internal constructor() {
         if (!SoloLatinoWeb.load(page)) {
             throw SoloLatinoBlockedException("No se pudo cargar $page en el navegador")
         }
+        SoloLatinoWeb.forceReload = false
     }
 
     private fun originOf(url: String): String {

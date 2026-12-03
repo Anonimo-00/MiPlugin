@@ -83,8 +83,8 @@ class SoloLatinoProvider : MainAPI() {
      * Si las dos vias fallan se lanza el error: devolver un documento vacio
      * haria que un fallo se viese como "no hay resultados".
      */
-    private suspend fun document(url: String): Document {
-        val web = runCatching { SoloLatinoWeb.withBrowser { it.html(url) } }
+    private suspend fun document(url: String, waitSelector: String? = null): Document {
+        val web = runCatching { SoloLatinoWeb.withBrowser { it.html(url, waitSelector) } }
         if (web.isSuccess) return Jsoup.parse(web.getOrThrow())
         // El sitio puede rechazar el navegador embebido ("Navegador no
         // compatible detectado"): se cambia el user-agent y se prueba otra
@@ -92,7 +92,9 @@ class SoloLatinoProvider : MainAPI() {
         // que no le gusta.
         if (web.exceptionOrNull() is SoloLatinoBrowserRejectedException) {
             SoloLatinoWeb.useAlternativeUserAgent()
-            val retry = runCatching { SoloLatinoWeb.withBrowser { it.html(url) } }
+            val retry = runCatching {
+                SoloLatinoWeb.withBrowser { it.html(url, waitSelector) }
+            }
             if (retry.isSuccess) return Jsoup.parse(retry.getOrThrow())
         }
         val http = runCatching { SoloLatinoNet.requests.get(url).text }
@@ -216,8 +218,18 @@ class SoloLatinoProvider : MainAPI() {
     private suspend fun searchPage(query: String, page: Int): List<SearchResponse> {
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
         val separator = if (page > 1) "&page=$page" else ""
-        val document = document("$mainUrl/buscar?q=$encoded$separator")
-        return cards(document)
+        // Se espera a que aparezcan las tarjetas: el buscador las pinta con
+        // javascript y si se lee el DOM antes de tiempo la busqueda sale
+        // vacia.
+        val document = document("$mainUrl/buscar?q=$encoded$separator", "div.card")
+        val found = cards(document)
+        if (found.isEmpty()) {
+            android.util.Log.w(
+                SoloLatinoWeb.TAG,
+                "La busqueda \"$query\" no ha devuelto ninguna tarjeta",
+            )
+        }
+        return found
     }
 
     // ---------- load ----------
