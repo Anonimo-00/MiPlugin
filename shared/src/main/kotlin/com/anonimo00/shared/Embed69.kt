@@ -57,8 +57,17 @@ object Embed69 {
      *
      * @param url url del reproductor (por ejemplo `https://embed69.org/f/tt123`).
      * @param referer pagina desde la que se abre el reproductor.
+     * @param fixHosts cambia los dominios rotados por los que conoce
+     *                 CloudStream. Para abrir el reproductor en el navegador
+     *                 hay que dejarlo en `false`: los dominios rotados (por
+     *                 ejemplo `morencius.com`) son los que funcionan, los
+     *                 "arreglados" devuelven 404.
      */
-    suspend fun resolve(url: String, referer: String?): List<EmbedLink> {
+    suspend fun resolve(
+        url: String,
+        referer: String?,
+        fixHosts: Boolean = true,
+    ): List<EmbedLink> {
         val page = fetch(url, referer)
         val html = page.text
         val rawData = DATA_LINK_REGEX.find(html)?.groupValues?.get(1) ?: return emptyList()
@@ -79,7 +88,7 @@ object Embed69 {
                 val encrypted = server.optString("link")
                 if (encrypted.isBlank()) continue
                 val plain = decrypt(encrypted, key) ?: continue
-                val target = fixHost(plain)
+                val target = if (fixHosts) fixHost(plain) else plain
                 if (!target.startsWith("http")) continue
                 val name = SERVER_NAMES[server.optString("servername")]
                     ?: server.optString("servername").ifBlank { "Server" }

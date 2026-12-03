@@ -86,6 +86,15 @@ class SoloLatinoProvider : MainAPI() {
     private suspend fun document(url: String): Document {
         val web = runCatching { SoloLatinoWeb.withBrowser { it.html(url) } }
         if (web.isSuccess) return Jsoup.parse(web.getOrThrow())
+        // El sitio puede rechazar el navegador embebido ("Navegador no
+        // compatible detectado"): se cambia el user-agent y se prueba otra
+        // vez, porque suele ser el User-Agent del WebView (lleva "; wv") el
+        // que no le gusta.
+        if (web.exceptionOrNull() is SoloLatinoBrowserRejectedException) {
+            SoloLatinoWeb.useAlternativeUserAgent()
+            val retry = runCatching { SoloLatinoWeb.withBrowser { it.html(url) } }
+            if (retry.isSuccess) return Jsoup.parse(retry.getOrThrow())
+        }
         val http = runCatching { SoloLatinoNet.requests.get(url).text }
         if (http.isSuccess) {
             val body = http.getOrThrow()
@@ -280,15 +289,14 @@ class SoloLatinoProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit,
     ): Boolean {
         val links = SoloLatinoPlayer.resolve(data)
-        var found = false
-        for (link in links) {
-            found = true
-            when (link.kind) {
-                // Reproductores externos (Voe, Streamwish, Vidhide...): los
-                // resuelve el extractor que CloudStream ya trae.
-                SoloLatinoKind.EMBED -> loadExtractor(link.url, link.referer, subtitleCallback, callback)
-
-                else -> callback.invoke(
+        // Si el video ya esta resuelto (el plugin abre los reproductores
+        // externos en el navegador y saca la playlist), se entrega tal cual:
+        // los extractores de CloudStream con estos reproductores fallan y
+        // dejan la descarga sin enlaces.
+        val direct = links.filter { it.kind != SoloLatinoKind.EMBED }
+        if (direct.isNotEmpty()) {
+            for (link in direct) {
+                callback.invoke(
                     newExtractorLink(
                         link.name,
                         link.name,
@@ -300,9 +308,17 @@ class SoloLatinoProvider : MainAPI() {
                         },
                     ) {
                         this.referer = link.referer ?: ""
+                        this.headers = link.headers
                     }
                 )
             }
+            return true
+        }
+        var found = false
+        for (link in links) {
+            // Reproductores externos (Voe, Streamwish, Vidhide...): los
+            // resuelve el extractor que CloudStream ya trae.
+            found = loadExtractor(link.url, link.referer, subtitleCallback, callback) || found
         }
         return found
     }

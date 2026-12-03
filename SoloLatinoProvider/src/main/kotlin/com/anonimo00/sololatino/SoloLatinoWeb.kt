@@ -9,24 +9,29 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.lagradost.cloudstream3.CloudStreamApp
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.json.JSONTokener
 import kotlin.coroutines.resume
 
 /** Error thrown when Cloudflare blocks the request (error 1020). */
 internal class SoloLatinoBlockedException(message: String) : Exception(message)
+
+/**
+ * Error thrown when the site refuses to show its pages to the embedded
+ * browser ("Navegador no compatible detectado").
+ */
+internal class SoloLatinoBrowserRejectedException(message: String) : Exception(message)
 
 /**
  * Cliente HTTP de sololatino.net basado en un WebView real.
@@ -86,12 +91,74 @@ internal object SoloLatinoWeb {
     @Volatile
     private var view: WebView? = null
 
-    @Volatile
-    private var signal: CompletableDeferred<Boolean>? = null
-
     /** Origin (`scheme://host`) of the page currently loaded. */
     @Volatile
     internal var origin: String? = null
+
+    /**
+     * Ultima url de stream (playlist o video) que ha pedido una pagina.
+     *
+     * Se guarda al interceptar las peticiones del navegador: es la forma
+     * mas fiable de averiguar por que url esta sirviendo el video un
+     * reproductor, porque el enlace suele estar escondido en un script
+     * empaquetado o cifrado.
+     */
+    @Volatile
+    internal var interceptedStream: String? = null
+
+    /** Cabeceras con las que el navegador pidio ese stream. */
+    @Volatile
+    internal var interceptedHeaders: Map<String, String> = emptyMap()
+
+    /** Peticiones que son una playlist o un video. */
+    private val STREAM_REGEX = Regex(
+        """(?i)(\.m3u8|\.mp4|\.mpd)(\?|$)|urlset/master\.txt|/master\.txt|/master\.m3u8""",
+    )
+
+    /** Chrome de escritorio, para cuando el sitio no acepta el del movil. */
+    private const val DESKTOP_USER_AGENT =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
+
+    /**
+     * User-agent que se usa en el navegador.
+     *
+     * El del WebView de Android lleva "; wv" (y "Version/4.0"), que es la
+     * forma de decir "esto es un WebView, no un navegador": el sitio lo
+     * rechaza con "Navegador no compatible detectado". Se quitan esas
+     * marcas; si aun asi lo rechaza, [useAlternativeUserAgent] cambia a un
+     * Chrome de escritorio y se vuelve a probar.
+     */
+    @Volatile
+    private var userAgent: String? = null
+
+    @Volatile
+    private var alternativeUserAgent = false
+
+    /** User-agent con el que se abre el navegador. */
+    private fun currentUserAgent(): String {
+        userAgent?.let { return it }
+        val system = runCatching {
+            WebSettings.getDefaultUserAgent(appContext())
+        }.getOrNull().orEmpty()
+        val clean = system.replace("; wv", "").replace("Version/4.0 ", "")
+        val chosen = if (alternativeUserAgent || clean.isBlank()) DESKTOP_USER_AGENT else clean
+        userAgent = chosen
+        return chosen
+    }
+
+    /**
+     * Cambia el user-agent a uno de escritorio y vuelve a cargar la pagina.
+     *
+     * Se usa cuando el sitio dice que el navegador no es compatible: con el
+     * user-agent de escritorio suele dejar pasar la pagina.
+     */
+    internal fun useAlternativeUserAgent() {
+        alternativeUserAgent = true
+        userAgent = DESKTOP_USER_AGENT
+        view?.settings?.userAgentString = DESKTOP_USER_AGENT
+        Log.w(TAG, "Se prueba con el user-agent de escritorio")
+    }
 
     /** Saves the Android context needed to create the WebView. */
     fun attach(ctx: Context) {
@@ -116,6 +183,11 @@ internal object SoloLatinoWeb {
         val web = WebView(appContext())
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
+        // El WebView de Android se identifica con "; wv" y con
+        // "Version/4.0" en el user-agent: el sitio lo reconoce y responde
+        // "Navegador no compatible detectado" en lugar de la pagina. Se
+        // quitan esas marcas para que se identifique como un Chrome normal.
+        web.settings.userAgentString = currentUserAgent()
         // Las imagenes no hacen falta para el HTML y ralentizan la carga.
         web.settings.blockNetworkImage = true
         web.settings.loadsImagesAutomatically = false
@@ -127,7 +199,26 @@ internal object SoloLatinoWeb {
         web.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 origin = originOf(url.orEmpty())
-                signal?.complete(true)
+            }
+
+            /**
+             * Se guardan las peticiones de video: asi se puede saber que
+             * playlist esta usando el reproductor sin tener que descifrar su
+             * codigo.
+             */
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?,
+            ): WebResourceResponse? {
+                val url = request?.url?.toString() ?: return null
+                if (STREAM_REGEX.containsMatchIn(url)) {
+                    interceptedStream = url
+                    interceptedHeaders = request.getRequestHeaders()
+                        ?.filterKeys { it.equals("Referer", true) || it.equals("Origin", true) || it.equals("Cookie", true) }
+                        ?.mapKeys { it.key.lowercase() }
+                        ?: emptyMap()
+                }
+                return null
             }
 
             override fun onReceivedError(
@@ -135,17 +226,9 @@ internal object SoloLatinoWeb {
                 request: WebResourceRequest?,
                 error: WebResourceError?,
             ) {
-                if (request == null || request.isForMainFrame) signal?.complete(false)
-            }
-
-            @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
-            override fun onReceivedError(
-                view: WebView?,
-                errorCode: Int,
-                description: String?,
-                failingUrl: String?,
-            ) {
-                signal?.complete(false)
+                // Los errores de los recursos que no son la pagina principal
+                // no interesan: el reproductor puede pedir Advertising y
+                // fallar sin que la pagina este mal.
             }
         }
         view = web
@@ -174,40 +257,79 @@ internal object SoloLatinoWeb {
         view ?: createView()
     }
 
-    /** Loads [url] and waits until the page has finished loading. */
-    internal suspend fun load(url: String, headers: Map<String, String> = emptyMap()): Boolean {
+    /** Loads [url] and waits until the page can be used. */
+    internal suspend fun load(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        timeoutMs: Long = LOAD_TIMEOUT_MS,
+    ): Boolean {
         // A second attempt: the first one can fail because the connection was
         // cut or because the page was still warming up.
         repeat(2) { attempt ->
-            if (loadOnce(url, headers)) return true
-            if (attempt == 0) delay(1_000L)
+            if (loadOnce(url, headers, timeoutMs)) return true
+            if (attempt == 0) delay(800L)
         }
         return false
     }
 
-    /** One attempt to load [url]. */
-    private suspend fun loadOnce(url: String, headers: Map<String, String>): Boolean {
+    /**
+     * One attempt to load [url].
+     *
+     * It does not wait for `onPageFinished`: that event only arrives when
+     * every resource of the page (publicidad, scripts de seguimiento...) has
+     * finished loading, and with Cloudflare in front of the site it can take
+     * more than 20 seconds. What matters is that the document is already
+     * parsed, which is seen by looking at `document.readyState`.
+     *
+     * Waiting for the whole page was the reason the downloads were cancelled:
+     * the episode took more than 30 seconds to resolve and the app gave up.
+     */
+    internal suspend fun loadOnce(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        timeoutMs: Long = LOAD_TIMEOUT_MS,
+    ): Boolean {
         val web = ensureView()
-        val deferred = CompletableDeferred<Boolean>()
-        signal = deferred
         val started = System.currentTimeMillis()
+        // The page that is loaded right now: if it is still the same one when
+        // the new page finishes, the load did not happen.
+        val previous = runCatching { decode(evalRaw("location.href")) }.getOrNull().orEmpty()
         withContext(Dispatchers.Main) {
             if (headers.isEmpty()) web.loadUrl(url) else web.loadUrl(url, headers)
         }
-        return try {
-            val done = withTimeout(LOAD_TIMEOUT_MS) { deferred.await() }
-            Log.d(
-                TAG,
-                "load ${if (done) "ok" else "error"} (${System.currentTimeMillis() - started} ms): $url"
-            )
-            done
-        } catch (e: Exception) {
-            Log.w(TAG, "load timeout (${System.currentTimeMillis() - started} ms): $url")
-            false
-        } finally {
-            signal = null
+        val target = url.substringBefore("#")
+        val deadline = started + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            delay(150)
+            val state = runCatching {
+                decode(evalRaw("location.href + '|' + document.readyState"))
+            }.getOrNull().orEmpty()
+            val separator = state.lastIndexOf('|')
+            if (separator <= 0) continue
+            val href = state.substring(0, separator)
+            val ready = state.substring(separator + 1)
+            val parsed = ready == "interactive" || ready == "complete"
+            if (!parsed) continue
+            if (href == target || href.startsWith(target)) {
+                origin = originOf(href)
+                Log.d(TAG, "load ok (${System.currentTimeMillis() - started} ms): $url")
+                return true
+            }
+            // The page has redirected somewhere else (the player does that):
+            // it is valid as long as it is not the page that was loaded before.
+            if (href.isNotBlank() && href != previous && href != "about:blank") {
+                origin = originOf(href)
+                Log.d(TAG, "load ok (${System.currentTimeMillis() - started} ms, redirige a $href): $url")
+                return true
+            }
         }
+        Log.w(TAG, "load timeout (${System.currentTimeMillis() - started} ms): $url")
+        return false
     }
+
+    /** Url de la pagina que hay cargada ahora mismo. */
+    internal suspend fun pageUrl(): String =
+        runCatching { decode(evalRaw("location.href")) }.getOrNull().orEmpty()
 
     /**
      * Navigates to [url] as a real navigation from the page that is loaded
@@ -240,10 +362,16 @@ internal object SoloLatinoWeb {
             Log.w(TAG, "navigateReal: no se ha llegado a $url")
             return false
         }
-        // Se espera a que el documento termine de cargarse.
+        // Se espera a que el documento este parseado (no hace falta que
+        // terminen de cargar todos los recursos).
         while (System.currentTimeMillis() < deadline) {
             val ready = runCatching { decode(evalRaw("document.readyState")) }.getOrNull().orEmpty()
-            if (ready == "complete") return true
+            if (ready == "interactive" || ready == "complete") {
+                origin = originOf(
+                    runCatching { decode(evalRaw("location.href")) }.getOrNull().orEmpty(),
+                )
+                return true
+            }
             delay(200)
         }
         Log.w(TAG, "navigateReal: la pagina $url no termino de cargar")
@@ -291,19 +419,11 @@ internal object SoloLatinoWeb {
             "<iframe id=\"player\" src=\"${escapeAttribute(url)}\"$sandbox " +
             "style=\"border:0;width:100%;height:100vh\"></iframe>" +
             "</body></html>"
-        val deferred = CompletableDeferred<Boolean>()
-        signal = deferred
         withContext(Dispatchers.Main) {
             web.loadDataWithBaseURL(origin, html, "text/html", "utf-8", null)
         }
-        return try {
-            withTimeout(LOAD_TIMEOUT_MS) { deferred.await() }
-        } catch (e: Exception) {
-            Log.w(TAG, "loadIframe timeout: $url")
-            false
-        } finally {
-            signal = null
-        }
+        this.origin = origin
+        return true
     }
 
     /** Escapes a value to be used inside a double quoted HTML attribute. */
@@ -454,6 +574,10 @@ internal class SoloLatinoBrowser internal constructor() {
      * Cloudflare sometimes answers 200 with its block page instead of the
      * real one. It is detected here so that the provider reports a clear
      * error instead of parsing the block page as if it were the catalogue.
+     *
+     * The site also has its own check: when it does not like the embedded
+     * browser it answers with a page that says "Navegador no compatible
+     * detectado" instead of the real one.
      */
     private fun checkBlocked(body: String, url: String) {
         if (body.contains("Sorry, you have been blocked") ||
@@ -462,6 +586,13 @@ internal class SoloLatinoBrowser internal constructor() {
         ) {
             throw SoloLatinoBlockedException(
                 "Cloudflare ha bloqueado el acceso a sololatino.net ($url)"
+            )
+        }
+        if (body.contains("Navegador no compatible") ||
+            body.contains(" navegador no compatible")
+        ) {
+            throw SoloLatinoBrowserRejectedException(
+                "sololatino.net no acepta el navegador embebido ($url)"
             )
         }
     }
@@ -633,9 +764,11 @@ internal class SoloLatinoBrowser internal constructor() {
     private suspend fun ensureOrigin(url: String) {
         val target = originOf(url)
         if (SoloLatinoWeb.origin == target) return
-        // Se carga la portada (es mucho mas ligera que una ficha) para poder
-        // pedir despues cualquier pagina del mismo origen.
-        val page = if (target == originOf(SoloLatinoWeb.HOME)) SoloLatinoWeb.HOME else url
+        // The page that is asked for is loaded directly (and not the
+        // homepage): its DOM is what is needed and loading two pages made the
+        // resolution of an episode take more than 30 seconds, which is the
+        // limit that the app gives to the downloads.
+        val page = if (url == SoloLatinoWeb.HOME) SoloLatinoWeb.HOME else url
         if (!SoloLatinoWeb.load(page)) {
             throw SoloLatinoBlockedException("No se pudo cargar $page en el navegador")
         }

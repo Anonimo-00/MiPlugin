@@ -27,6 +27,8 @@ internal data class SoloLatinoLink(
     val url: String,
     val kind: SoloLatinoKind,
     val referer: String?,
+    /** Cabeceras que hay que enviar al pedir el video. */
+    val headers: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -110,6 +112,7 @@ internal object SoloLatinoPlayer {
      *                (`/serie/.../temporada-1/episodio-1`).
      */
     suspend fun resolve(pageUrl: String): List<SoloLatinoLink> {
+        val started = System.currentTimeMillis()
         var error: Throwable? = null
         val failures = LinkedHashMap<String, String>()
         // Camino principal: todo desde el navegador.
@@ -119,7 +122,15 @@ internal object SoloLatinoPlayer {
         }.getOrNull()
         if (web != null) {
             failures.putAll(web.failures)
-            if (web.links.isNotEmpty()) return web.links
+            if (web.links.isNotEmpty()) {
+                android.util.Log.d(
+                    SoloLatinoWeb.TAG,
+                    "resueltos ${web.links.size} enlaces en " +
+                        "${System.currentTimeMillis() - started} ms: " +
+                        web.links.joinToString { it.name },
+                )
+                return web.links
+            }
         }
 
         // Respaldo: cliente HTTP normal, por si Cloudflare deja de bloquear a
@@ -151,9 +162,15 @@ internal object SoloLatinoPlayer {
                 SoloLatinoWeb.TAG,
                 "servidores: " + servers.joinToString { "${it.label}=${it.url.take(70)}" }
             )
+            // El servidor EMBED69 se prueba primero: es el que responde y no
+            // necesita el reproductor del sitio (que se bloquea a si mismo
+            // cuando no ve que esta embebido en sololatino.net).
+            val ordered = servers.sortedBy { server ->
+                if (server.url.contains("embed69")) 0 else 1
+            }
             val links = LinkedHashMap<String, SoloLatinoLink>()
             val failures = LinkedHashMap<String, String>()
-            for (server in servers) {
+            for (server in ordered) {
                 if (server.url.isBlank()) continue
                 // Cada servidor se prueba por separado: si uno falla (el
                 // reproductor principal puede estar bloqueado) los demas
@@ -176,7 +193,6 @@ internal object SoloLatinoPlayer {
             }
             Resolution(links.values.toList(), failures)
         }
-
     /**
      * Canjea los tokens de los botones de servidor por sus urls, usando la
      * API del sitio desde dentro de la pagina cargada.
@@ -256,9 +272,7 @@ internal object SoloLatinoPlayer {
         return when {
             absolute.contains("pelisserieshoy") -> resolvePlayerWeb(browser, absolute)
 
-            absolute.contains("embed69") -> Embed69.resolve(absolute, pageUrl).map {
-                SoloLatinoLink(it.name, it.url, SoloLatinoKind.EMBED, referer = it.referer)
-            }
+            absolute.contains("embed69") -> resolveEmbed69(absolute, pageUrl)
 
             // Reproductor propio del sitio: se carga en el navegador y se
             // busca el stream dentro de la pagina.
@@ -275,6 +289,34 @@ internal object SoloLatinoPlayer {
 
             else -> emptyList()
         }
+    }
+
+    /**
+     * Resuelve los servidores que da el reproductor EMBED69 (Voe, Streamwish,
+     * Vidhide...).
+     *
+     * Cada servidor se abre en el navegador y se espera a que pida su
+     * playlist: asi se obtiene el video directamente, sin depender de los
+     * extractores de CloudStream (que con estos reproductores fallan y
+     * dejan la descarga sin enlaces).
+     *
+     * Si ningun servidor responde se devuelven los enlaces al reproductor,
+     * por si CloudStream consigue resolverlos.
+     */
+    private suspend fun resolveEmbed69(url: String, pageUrl: String): List<SoloLatinoLink> {
+        // Los dominios que da el reproductor son los que funcionan (por
+        // ejemplo `morencius.com`): los "arreglados" que usa CloudStream
+        // devuelven 404, asi que se abren tal cual en el navegador.
+        val servers = Embed69.resolve(url, pageUrl, fixHosts = false)
+        if (servers.isEmpty()) return emptyList()
+        val fallbacks = servers.map {
+            SoloLatinoLink(it.name, Embed69.fixHost(it.url), SoloLatinoKind.EMBED, referer = it.referer)
+        }
+        for (server in servers) {
+            val direct = SoloLatinoStream.resolve(server.name, server.url, server.referer)
+            if (direct != null) return listOf(direct) + fallbacks
+        }
+        return fallbacks
     }
 
     /**
