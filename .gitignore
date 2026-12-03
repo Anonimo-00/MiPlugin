@@ -17,5 +17,9 @@ tools/_expr_*.js
 tools/cdp*.js
 tools/_balance.js
 tools/_cf*.js
+tools/_*.js
+tools/_*.mjs
 tools/*.log
 tools/*.png
+tools/verify_*.txt
+.kotlin
