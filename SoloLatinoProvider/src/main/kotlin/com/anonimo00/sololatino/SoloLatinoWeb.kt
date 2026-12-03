@@ -362,17 +362,28 @@ internal object SoloLatinoWeb {
             Log.w(TAG, "navigateReal: no se ha llegado a $url")
             return false
         }
-        // Se espera a que el documento este parseado (no hace falta que
-        // terminen de cargar todos los recursos).
-        while (System.currentTimeMillis() < deadline) {
+        // Se espera a que el documento termine de cargarse: hay paginas (la
+        // del buscador) que pintan los resultados con javascript y se leen
+        // vacias si se miran antes de tiempo.
+        val fullDeadline = minOf(deadline, System.currentTimeMillis() + 15_000)
+        while (System.currentTimeMillis() < fullDeadline) {
             val ready = runCatching { decode(evalRaw("document.readyState")) }.getOrNull().orEmpty()
-            if (ready == "interactive" || ready == "complete") {
+            if (ready == "complete") {
                 origin = originOf(
                     runCatching { decode(evalRaw("location.href")) }.getOrNull().orEmpty(),
                 )
                 return true
             }
             delay(200)
+        }
+        // Con el documento ya parseado se sigue adelante: el contenido se
+        // revisa despues hasta que deja de cambiar.
+        val ready = runCatching { decode(evalRaw("document.readyState")) }.getOrNull().orEmpty()
+        if (ready == "interactive" || ready == "complete") {
+            origin = originOf(
+                runCatching { decode(evalRaw("location.href")) }.getOrNull().orEmpty(),
+            )
+            return true
         }
         Log.w(TAG, "navigateReal: la pagina $url no termino de cargar")
         return false
@@ -546,6 +557,19 @@ internal class SoloLatinoBrowser internal constructor() {
      */
     suspend fun html(url: String): String {
         ensureOrigin(url)
+        // If the page is already loaded (it had to be loaded as a navigation
+        // because the site only answers that route to navigations), its DOM
+        // is used directly: asking for it again with `fetch` fails.
+        val current = SoloLatinoWeb.pageUrl()
+        val target = url.substringBefore("#")
+        if (current.startsWith(target)) {
+            val dom = readStableDom()
+            if (dom.isNotBlank()) {
+                Log.d(SoloLatinoWeb.TAG, "html ya cargado (${dom.length} chars): $url")
+                checkBlocked(dom, url)
+                return dom
+            }
+        }
         val response = fetch(url)
         if (response.ok) {
             Log.d(
@@ -600,8 +624,27 @@ internal class SoloLatinoBrowser internal constructor() {
     /** Loads [url] as a real navigation and returns the rendered DOM. */
     private suspend fun navigateAndRead(url: String): String {
         if (!SoloLatinoWeb.navigateReal(url)) return ""
-        return runCatching { eval("document.documentElement.outerHTML") }
-            .getOrNull().orEmpty()
+        return readStableDom()
+    }
+
+    /**
+     * Reads the DOM of the loaded page waiting until it stops changing.
+     *
+     * Some pages (the search engine, for example) paint their results with
+     * javascript: reading the DOM as soon as the document is parsed gives an
+     * empty page.
+     */
+    private suspend fun readStableDom(): String {
+        var last = ""
+        val deadline = System.currentTimeMillis() + 6_000
+        while (System.currentTimeMillis() < deadline) {
+            val dom = runCatching { eval("document.documentElement.outerHTML") }
+                .getOrNull().orEmpty()
+            if (dom.isNotBlank() && dom == last) return dom
+            last = dom
+            delay(350)
+        }
+        return last
     }
 
     /**
