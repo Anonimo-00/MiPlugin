@@ -1,5 +1,6 @@
 ﻿package com.anonimo00.flixcorn
 
+import android.util.Log
 import com.anonimo00.shared.SearchHelper
 import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.HomePageResponse
@@ -22,6 +23,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.nicehttp.JsonAsString
+import kotlinx.coroutines.CancellationException
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
 
@@ -51,6 +53,9 @@ class FlixCornProvider : MainAPI() {
     override suspend fun quickSearch(query: String): List<SearchResponse> =
         SearchHelper.quickSearch(name, query) { siteSearch(it) }
     override val supportedTypes = setOf(TvType.TvSeries, TvType.Anime)
+
+    /** Margen para la carga de enlaces: cada servidor se pide por separado. */
+    override val loadLinksTimeoutMs: Long = 180_000
 
     override val mainPage = mainPageOf(
         "tendencias" to "Tendencias",
@@ -165,62 +170,118 @@ class FlixCornProvider : MainAPI() {
     ): Boolean {
         val document = app.get(data).document
         val rows = document.select("div.cap-server-row")
-        if (rows.isEmpty()) return false
+        if (rows.isEmpty()) {
+            Log.w(name, "La pagina del episodio $data no tiene ningun servidor")
+            return false
+        }
 
-        var found = false
+        var emitted = 0
+        // Se cuenta lo que se le pasa a la app: un extractor puede casar con
+        // la url y no entregar ningun enlace.
+        val linkCallback: (ExtractorLink) -> Unit = { link ->
+            emitted++
+            callback(link)
+        }
+
         for (row in rows) {
             val name = row.selectFirst("span.cap-server-name")?.text()?.trim().orEmpty()
             val path = row.selectFirst("a.cap-btn--direct[href^=/external/]")?.attr("href")?.takeIf { it.isNotBlank() }
                 ?: row.selectFirst("a.cap-btn--online[href^=/player/]")?.attr("href")?.takeIf { it.isNotBlank() }
                 ?: continue
-            found = true
 
             // El endpoint /external/ solo responde JSON si se pide como AJAX.
-            val response = app.get(
-                "$mainUrl$path",
-                headers = mapOf(
-                    "X-Requested-With" to "XMLHttpRequest",
-                    "Referer" to data,
-                ),
-            )
+            val response = try {
+                app.get(
+                    "$mainUrl$path",
+                    headers = mapOf(
+                        "X-Requested-With" to "XMLHttpRequest",
+                        "Referer" to data,
+                    ),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(name, "No se pudo pedir el servidor $name ($path): ${e.message}")
+                null
+            } ?: continue
             val embed = response.text.trim().let { text ->
                 if (text.startsWith("{")) {
-                    runCatching { org.json.JSONObject(text).optString("url") }.getOrNull()
+                    runCatching { org.json.JSONObject(text).optString("url") }.getOrElse {
+                        Log.w(name, "El servidor $name devolvio un JSON no valido: ${it.message}")
+                        null
+                    }
                 } else {
+                    Log.w(name, "El servidor $name no devolvio JSON (codigo ${response.code})")
                     null
                 }
             } ?: continue
-            if (!embed.startsWith("http")) continue
+            if (!embed.startsWith("http")) {
+                Log.w(name, "El servidor $name devolvio una url no valida: $embed")
+                continue
+            }
 
             if (embed.contains("vidara")) {
                 val fileCode = embed.substringAfterLast("/e/").substringBefore("?")
-                val playlist = vidaraStream(fileCode, embed) ?: continue
-                callback.invoke(
+                val playlist = vidaraStream(fileCode, embed)
+                if (playlist == null) {
+                    Log.w(name, "No se pudo resolver el servidor de vidara: $embed")
+                    continue
+                }
+                linkCallback.invoke(
                     newExtractorLink(name, name, playlist, ExtractorLinkType.M3U8) {
                         this.referer = embed
                     }
                 )
             } else {
-                loadExtractor(embed, data, subtitleCallback, callback)
+                // loadExtractor devuelve false cuando ningun extractor sabe
+                // resolver esa url.
+                val loaded = try {
+                    loadExtractor(embed, data, subtitleCallback, linkCallback)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(name, "Fallo al resolver el reproductor $embed: ${e.message}")
+                    false
+                }
+                if (!loaded) {
+                    Log.w(name, "Ningun extractor pudo resolver el reproductor $embed ($name)")
+                }
             }
         }
-        return found
+        if (emitted == 0) {
+            Log.w(name, "No se obtuvo ningun enlace para $data")
+        }
+        return emitted > 0
     }
 
     /** El servidor Vidara pide el m3u8 a su API, que lo devuelve en claro. */
     private suspend fun vidaraStream(fileCode: String, embedUrl: String): String? {
         val body = """{"filecode":"$fileCode","device":"web","codecs":[]}"""
-        val response = app.post(
-            "https://vidaraa.cc/api/stream",
-            headers = mapOf(
-                "Content-Type" to "application/json",
-                "Referer" to embedUrl,
-            ),
-            data = null,
-            json = JsonAsString(body),
-        )
-        val json = runCatching { org.json.JSONObject(response.text) }.getOrNull() ?: return null
-        return json.optString("streaming_url").takeIf { it.isNotBlank() }
+        val response = try {
+            app.post(
+                "https://vidaraa.cc/api/stream",
+                headers = mapOf(
+                    "Content-Type" to "application/json",
+                    "Referer" to embedUrl,
+                ),
+                data = null,
+                json = JsonAsString(body),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(name, "No se pudo pedir la api de vidara para $embedUrl: ${e.message}")
+            null
+        } ?: return null
+        val json = runCatching { org.json.JSONObject(response.text) }.getOrElse {
+            Log.w(name, "La api de vidara devolvio un JSON no valido: ${it.message}")
+            null
+        } ?: return null
+        val streaming = json.optString("streaming_url").takeIf { it.isNotBlank() }
+        if (streaming == null) {
+            Log.w(name, "La api de vidara no devolvio streaming_url para $embedUrl")
+        }
+        return streaming
     }
 }
 

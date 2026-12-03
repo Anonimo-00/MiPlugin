@@ -364,7 +364,14 @@ abstract class FastApiProvider : MainAPI() {
             return false
         }
 
-        var found = false
+        var emitted = 0
+        // Se cuenta lo que se le pasa a la app: un extractor puede casar con
+        // la url y no entregar ningun enlace.
+        val linkCallback: (ExtractorLink) -> Unit = { link ->
+            emitted++
+            callback(link)
+        }
+
         for (embed in player.embeds) {
             val raw = embed.url?.takeIf { it.isNotBlank() } ?: continue
             // La API devuelve algunos reproductores como ruta relativa (por
@@ -396,7 +403,7 @@ abstract class FastApiProvider : MainAPI() {
                     Log.w(name, "El reproductor de vimeos $url no devolvio ninguna fuente")
                     continue
                 }
-                callback.invoke(
+                linkCallback.invoke(
                     newExtractorLink(name, name, media.m3u8, ExtractorLinkType.M3U8) {
                         this.referer = "https://vimeos.net/"
                     }
@@ -404,13 +411,12 @@ abstract class FastApiProvider : MainAPI() {
                 for ((language, subtitle) in media.subtitles) {
                     subtitleCallback.invoke(SubtitleFile(language, subtitle))
                 }
-                found = true
             } else {
                 // loadExtractor devuelve false cuando ningun extractor sabe
                 // resolver esa url: hay que echarle el fallo al log para no
                 // dejar la lista de enlaces vacia sin explicacion.
                 val loaded = try {
-                    loadExtractor(url, data, subtitleCallback, callback)
+                    loadExtractor(url, data, subtitleCallback, linkCallback)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -420,13 +426,12 @@ abstract class FastApiProvider : MainAPI() {
                 if (!loaded) {
                     Log.w(name, "Ningun extractor pudo resolver el reproductor $url")
                 }
-                found = loaded || found
             }
         }
-        if (!found) {
+        if (emitted == 0) {
             Log.w(name, "No se obtuvo ningun enlace para $data")
         }
-        return found
+        return emitted > 0
     }
 
     // ---------- conversores ----------

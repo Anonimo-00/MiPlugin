@@ -1,6 +1,7 @@
 ﻿package com.anonimo00.latanime
 
 import android.util.Base64
+import android.util.Log
 import com.anonimo00.shared.SearchHelper
 import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.HomePageResponse
@@ -20,6 +21,7 @@ import com.lagradost.cloudstream3.newTvSeriesSearchResponse
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import kotlinx.coroutines.CancellationException
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
 
@@ -150,7 +152,18 @@ class LatanimeProvider : MainAPI() {
     ): Boolean {
         val document = app.get(data).document
         val players = document.select("a.play-video[data-player]")
-        if (players.isEmpty()) return false
+        if (players.isEmpty()) {
+            Log.w(name, "La pagina del episodio $data no tiene ningun reproductor")
+            return false
+        }
+
+        var emitted = 0
+        // Se cuenta lo que se le pasa a la app: un extractor puede casar con
+        // la url y no entregar ningun enlace.
+        val linkCallback: (ExtractorLink) -> Unit = { link ->
+            emitted++
+            callback(link)
+        }
 
         for (player in players) {
             val encoded = player.attr("data-player")
@@ -158,13 +171,35 @@ class LatanimeProvider : MainAPI() {
             // El atributo es la url del reproductor en base64, sin cifrar.
             val url = runCatching {
                 String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8)
-            }.getOrNull() ?: continue
-            if (!url.startsWith("http")) continue
+            }.getOrElse {
+                Log.w(name, "No se pudo decodificar el reproductor en base64: ${it.message}")
+                null
+            } ?: continue
+            if (!url.startsWith("http")) {
+                Log.w(name, "Reproductor con url no valida en $data: $url")
+                continue
+            }
 
             val name = player.text().trim().ifEmpty { "Server" }
-            loadExtractor(url, data, subtitleCallback, callback)
+            // loadExtractor devuelve false cuando ningun extractor sabe
+            // resolver esa url: antes se devolvia true sin comprobar nada y
+            // la app se quedaba con una lista de enlaces vacia.
+            val loaded = try {
+                loadExtractor(url, data, subtitleCallback, linkCallback)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(name, "Fallo al resolver el reproductor $url: ${e.message}")
+                false
+            }
+            if (!loaded) {
+                Log.w(name, "Ningun extractor pudo resolver el reproductor $url ($name)")
+            }
         }
-        return true
+        if (emitted == 0) {
+            Log.w(name, "No se obtuvo ningun enlace para $data")
+        }
+        return emitted > 0
     }
 }
 

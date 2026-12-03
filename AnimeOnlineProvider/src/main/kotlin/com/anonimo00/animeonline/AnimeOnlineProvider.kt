@@ -24,7 +24,9 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import kotlinx.coroutines.CancellationException
 import android.util.Base64
+import android.util.Log
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
@@ -63,6 +65,9 @@ class AnimeOnlineProvider : MainAPI() {
     override suspend fun quickSearch(query: String): List<SearchResponse> =
         SearchHelper.quickSearch(name, query) { siteSearch(it) }
     override val supportedTypes = setOf(TvType.Anime)
+
+    /** Margen para la carga de enlaces: cada servidor se resuelve por separado. */
+    override val loadLinksTimeoutMs: Long = 240_000
 
     /**
      * Resuelve el reto de Cloudflare del sitio oficial.
@@ -150,7 +155,10 @@ class AnimeOnlineProvider : MainAPI() {
         var document: org.jsoup.nodes.Document? = null
         for (path in paths) {
             val doc = runCatching { fetch(path) { cards(it).isNotEmpty() } }
-                .getOrNull()?.document ?: continue
+                .getOrElse {
+                    Log.w(name, "Fallo al pedir la pagina $path: ${it.message}")
+                    null
+                }?.document ?: continue
             if (cards(doc).isNotEmpty()) {
                 document = doc
                 break
@@ -194,7 +202,14 @@ class AnimeOnlineProvider : MainAPI() {
             return getWithBypass(path)
         }
         for (domain in DOMAINS) {
-            val response = runCatching { getWithBypass("$domain$path") }.getOrNull() ?: continue
+            val response = try {
+                getWithBypass("$domain$path")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(name, "Fallo al pedir ${domain}$path: ${e.message}")
+                null
+            } ?: continue
             if (response.isSuccessful &&
                 response.document.select("body").text().isNotBlank() &&
                 accept(response.document)
@@ -202,6 +217,7 @@ class AnimeOnlineProvider : MainAPI() {
                 return response
             }
         }
+        Log.w(name, "Ninguno de los dominios respondio bien para $path")
         return getWithBypass("$mainUrl$path")
     }
 
@@ -218,12 +234,25 @@ class AnimeOnlineProvider : MainAPI() {
         url: String,
         headers: Map<String, String> = emptyMap(),
     ): com.lagradost.nicehttp.NiceResponse {
-        val first = runCatching { app.get(url, headers = headers, interceptor = cloudflareKiller) }.getOrNull()
-            ?: return app.get(url, headers = headers, interceptor = cloudflareKiller)
+        val first = try {
+            app.get(url, headers = headers, interceptor = cloudflareKiller)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(name, "Fallo al pedir $url: ${e.message}")
+            null
+        } ?: return app.get(url, headers = headers, interceptor = cloudflareKiller)
         if (!isChallenge(first)) return first
 
         val finalUrl = first.url?.takeIf { it.startsWith("http") && it != url } ?: return first
-        return runCatching { app.get(finalUrl, headers = headers, interceptor = cloudflareKiller) }.getOrNull() ?: first
+        return try {
+            app.get(finalUrl, headers = headers, interceptor = cloudflareKiller)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(name, "Fallo al pedir la url definitiva $finalUrl: ${e.message}")
+            first
+        }
     }
 
     /** true si la respuesta sigue siendo el reto de Cloudflare. */
@@ -249,7 +278,10 @@ class AnimeOnlineProvider : MainAPI() {
         val q = query.trim().replace(" ", "+")
         for (path in listOf("/?s=$q", "/search/$q/")) {
             val document = runCatching { fetch(path) { cards(it).isNotEmpty() } }
-                .getOrNull()?.document ?: continue
+                .getOrElse {
+                    Log.w(name, "Fallo al buscar \"$query\" en $path: ${it.message}")
+                    null
+                }?.document ?: continue
             val found = cards(document)
             if (found.isNotEmpty()) return found
         }
@@ -363,34 +395,47 @@ class AnimeOnlineProvider : MainAPI() {
         val document = response.document
         val origin = originOf(response.url ?: mainUrl) ?: mainUrl
 
+        // Se cuenta lo que se le pasa a la app: un extractor puede casar con
+        // la url y no entregar ningun enlace.
+        var emitted = 0
+        val linkCallback: (ExtractorLink) -> Unit = { link ->
+            emitted++
+            callback(link)
+        }
+
         // Plantilla film: reproductores en data-hash (la url del reproductor
         // esta en base64, sin cifrar).
         val servers = document.select(".server-item a.btn[data-hash]")
         if (servers.isNotEmpty()) {
-            var ok = false
             for (server in servers) {
                 val encoded = server.attr("data-hash")
                 if (encoded.isBlank()) continue
                 val url = runCatching {
                     String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8)
-                }.getOrNull() ?: continue
-                if (!url.startsWith("http")) continue
-                ok = resolvePlayer(url, data, subtitleCallback, callback) || ok
+                }.getOrElse {
+                    Log.w(name, "No se pudo decodificar el reproductor en base64: ${it.message}")
+                    null
+                } ?: continue
+                if (!url.startsWith("http")) {
+                    Log.w(name, "Reproductor con url no valida en $data: $url")
+                    continue
+                }
+                resolvePlayer(url, data, subtitleCallback, linkCallback)
             }
-            return ok
+            if (emitted == 0) Log.w(name, "No se obtuvo ningun enlace para $data")
+            return emitted > 0
         }
 
         // Plantilla DooPlay: opciones de `#playeroptionsul` que se resuelven
         // con un POST a admin-ajax (doo_player_ajax).
         val options = document.select("#playeroptionsul li[data-post][data-nume]")
         if (options.isNotEmpty()) {
-            var ok = false
             for (option in options) {
                 val post = option.attr("data-post")
                 val nume = option.attr("data-nume")
                 if (post.isBlank() || nume.isBlank()) continue
                 val type = option.attr("data-type").ifBlank { "tv" }
-                val ajax = runCatching {
+                val ajax = try {
                     app.post(
                         "$origin/wp-admin/admin-ajax.php",
                         headers = mapOf(
@@ -405,13 +450,27 @@ class AnimeOnlineProvider : MainAPI() {
                         ),
                         interceptor = cloudflareKiller,
                     )
-                }.getOrNull() ?: continue
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(name, "Fallo al pedir el reproductor por ajax: ${e.message}")
+                    null
+                } ?: continue
                 val embed = runCatching { JSONObject(ajax.text).optString("embed_url") }
-                    .getOrNull()?.takeIf { it.startsWith("http") } ?: continue
-                ok = resolvePlayer(embed, data, subtitleCallback, callback) || ok
+                    .getOrElse {
+                        Log.w(name, "La respuesta del ajax del reproductor no es un JSON valido: ${it.message}")
+                        null
+                    }?.takeIf { it.startsWith("http") }
+                if (embed == null) {
+                    Log.w(name, "El ajax del reproductor no devolvio una url valida")
+                    continue
+                }
+                resolvePlayer(embed, data, subtitleCallback, linkCallback)
             }
-            return ok
+            if (emitted == 0) Log.w(name, "No se obtuvo ningun enlace para $data")
+            return emitted > 0
         }
+        Log.w(name, "La pagina $data no tiene ningun reproductor")
         return false
     }
 
@@ -430,11 +489,24 @@ class AnimeOnlineProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit,
     ): Boolean {
-        val native = runCatching { loadExtractor(url, source, subtitleCallback, callback) }
-            .getOrDefault(false)
+        val native = try {
+            loadExtractor(url, source, subtitleCallback, callback)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(name, "Fallo al resolver el reproductor $url: ${e.message}")
+            false
+        }
         if (native) return true
 
-        val page = runCatching { getWithBypass(url, mapOf("Referer" to source)) }.getOrNull() ?: return false
+        val page = try {
+            getWithBypass(url, mapOf("Referer" to source))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(name, "No se pudo leer la pagina del reproductor $url: ${e.message}")
+            null
+        } ?: return false
         val document = page.document
 
         // Fuente directa (una playlist sin pagina detras).
@@ -453,23 +525,50 @@ class AnimeOnlineProvider : MainAPI() {
 
         // El reproductor real vive en un iframe (megaplay en la plantilla film).
         val frame = document.selectFirst("iframe[src^=\"http\"]")?.attr("src")
-            ?.takeIf { it.startsWith("http") } ?: return false
+            ?.takeIf { it.startsWith("http") }
+        if (frame == null) {
+            Log.w(name, "El reproductor $url no tiene ningun iframe")
+            return false
+        }
         if (hostOf(frame).contains("megaplay")) {
             return megaPlay(frame, source, subtitleCallback, callback)
         }
-        return runCatching { loadExtractor(frame, source, subtitleCallback, callback) }
-            .getOrDefault(false)
+        val loaded = try {
+            loadExtractor(frame, source, subtitleCallback, callback)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(name, "Fallo al resolver el iframe $frame: ${e.message}")
+            false
+        }
+        if (!loaded) {
+            Log.w(name, "Ningun extractor pudo resolver el iframe $frame")
+        }
+        return loaded
     }
 
     /** JSON del reproductor multiserver: inline (`#msp-data`) o pedido a su api. */
     private suspend fun multiServerJson(document: Element, pageUrl: String): JSONObject? {
         document.selectFirst("script#msp-data")?.data()?.let { raw ->
-            runCatching { JSONObject(raw) }.getOrNull()?.let { return it }
+            runCatching { JSONObject(raw) }.getOrElse {
+                Log.w(name, "El json del reproductor multiserver no es valido: ${it.message}")
+                null
+            }?.let { return it }
         }
         val api = document.selectFirst("#msp[data-api]")?.attr("data-api")
             ?.takeIf { it.startsWith("http") } ?: return null
-        val text = runCatching { getWithBypass(api).text }.getOrNull() ?: return null
-        return runCatching { JSONObject(text) }.getOrNull()
+        val text = try {
+            getWithBypass(api).text
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(name, "No se pudo pedir la api del reproductor multiserver: ${e.message}")
+            null
+        } ?: return null
+        return runCatching { JSONObject(text) }.getOrElse {
+            Log.w(name, "La api del reproductor multiserver no devolvio un JSON valido: ${it.message}")
+            null
+        }
     }
 
     /**
@@ -486,18 +585,38 @@ class AnimeOnlineProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit,
     ): Boolean {
-        val pk = json.optString("pk").takeIf { it.isNotBlank() } ?: return false
-        val langs = json.optJSONArray("langs") ?: return false
+        val pk = json.optString("pk").takeIf { it.isNotBlank() }
+        if (pk == null) {
+            Log.w(name, "El json del reproductor multiserver no trae la clave pk")
+            return false
+        }
+        val langs = json.optJSONArray("langs")
+        if (langs == null) {
+            Log.w(name, "El json del reproductor multiserver no trae la lista de servidores")
+            return false
+        }
         var ok = false
         for (i in 0 until langs.length()) {
             val items = langs.optJSONObject(i)?.optJSONArray("items") ?: continue
             for (j in 0 until items.length()) {
                 val item = items.optJSONObject(j) ?: continue
                 val encoded = item.optString("url").takeIf { it.isNotBlank() } ?: continue
-                val real = xorDecode(encoded, pk)?.takeIf { it.startsWith("http") } ?: continue
-                val loaded = runCatching {
+                val real = xorDecode(encoded, pk)?.takeIf { it.startsWith("http") }
+                if (real == null) {
+                    Log.w(name, "No se pudo descifrar el servidor del reproductor multiserver")
+                    continue
+                }
+                val loaded = try {
                     loadExtractor(real, source, subtitleCallback, callback)
-                }.getOrDefault(false)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(name, "Fallo al resolver el servidor $real: ${e.message}")
+                    false
+                }
+                if (!loaded) {
+                    Log.w(name, "Ningun extractor pudo resolver el servidor $real")
+                }
                 ok = loaded || ok
             }
         }
@@ -519,15 +638,29 @@ class AnimeOnlineProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit,
     ): Boolean {
         val referer = originOf(source)?.let { "$it/" } ?: "$mainUrl/"
-        val page = runCatching { getWithBypass(url, mapOf("Referer" to referer)) }.getOrNull() ?: return false
-        val origin = originOf(page.url ?: url) ?: return false
+        val page = try {
+            getWithBypass(url, mapOf("Referer" to referer))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(name, "No se pudo leer la pagina de megaplay $url: ${e.message}")
+            null
+        } ?: return false
+        val origin = originOf(page.url ?: url)
+        if (origin == null) {
+            Log.w(name, "No se pudo leer el origen de la pagina de megaplay $url")
+            return false
+        }
         val document = page.document
         val id = document.selectFirst("#megaplay-player")?.attr("data-id")?.takeIf { it.isNotBlank() }
             ?: document.selectFirst("[data-realid][data-id]")?.attr("data-id")?.takeIf { it.isNotBlank() }
-            ?: return false
+        if (id == null) {
+            Log.w(name, "La pagina de megaplay $url no trae el id del reproductor")
+            return false
+        }
 
         val api = "$origin/stream/getSources?id=$id&platform=OTHER&st=other&_=${System.currentTimeMillis()}"
-        val text = runCatching {
+        val text = try {
             app.get(
                 api,
                 headers = mapOf(
@@ -537,8 +670,16 @@ class AnimeOnlineProvider : MainAPI() {
                 ),
                 interceptor = cloudflareKiller,
             ).text
-        }.getOrNull() ?: return false
-        val json = runCatching { JSONObject(text) }.getOrNull() ?: return false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(name, "Fallo al pedir la api de megaplay: ${e.message}")
+            null
+        } ?: return false
+        val json = runCatching { JSONObject(text) }.getOrElse {
+            Log.w(name, "La api de megaplay no devolvio un JSON valido: ${it.message}")
+            null
+        } ?: return false
 
         val tracks = json.optJSONArray("tracks")
         if (tracks != null) {
@@ -553,10 +694,18 @@ class AnimeOnlineProvider : MainAPI() {
         }
 
         // La fuente viene cifrada en "enc" (aes-cbc con clave fija).
-        val enc = json.optString("enc").takeIf { it.isNotBlank() } ?: return false
+        val enc = json.optString("enc").takeIf { it.isNotBlank() }
+        if (enc == null) {
+            Log.w(name, "La api de megaplay no devolvio la fuente cifrada")
+            return false
+        }
         val source = aesDecrypt(enc)
             ?.let { runCatching { JSONObject(it).optString("file") }.getOrNull() }
-            ?.takeIf { it.startsWith("http") } ?: return false
+            ?.takeIf { it.startsWith("http") }
+        if (source == null) {
+            Log.w(name, "No se pudo descifrar la fuente de megaplay")
+            return false
+        }
 
         callback(
             newExtractorLink(name, name, source, ExtractorLinkType.M3U8) {

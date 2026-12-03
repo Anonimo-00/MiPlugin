@@ -1,5 +1,6 @@
 ﻿package com.anonimo00.gnulaone
 
+import android.util.Log
 import com.anonimo00.shared.SearchHelper
 import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.HomePageResponse
@@ -19,6 +20,7 @@ import com.lagradost.cloudstream3.newMovieSearchResponse
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.jsoup.nodes.Element
 
@@ -49,6 +51,9 @@ class VerGnulaProvider : MainAPI() {
     override suspend fun quickSearch(query: String): List<SearchResponse> =
         SearchHelper.quickSearch(name, query) { siteSearch(it) }
     override val supportedTypes = setOf(TvType.Movie)
+
+    /** Margen para la carga de enlaces: cada servidor tiene una pagina intermedia. */
+    override val loadLinksTimeoutMs: Long = 180_000
 
     override val mainPage = mainPageOf(
         "peliculas/" to "Peliculas",
@@ -105,7 +110,10 @@ class VerGnulaProvider : MainAPI() {
     private suspend fun siteSearch(query: String): List<SearchResponse> {
         val encoded = java.net.URLEncoder.encode(query.trim(), "UTF-8")
         val response = app.get("$mainUrl/wp-json/gnula/v1/suggest?q=$encoded")
-        val array = runCatching { JSONArray(response.text) }.getOrNull() ?: return emptyList()
+        val array = runCatching { JSONArray(response.text) }.getOrElse {
+            Log.w(name, "La busqueda \"$query\" no devolvio un JSON valido: ${it.message}")
+            null
+        } ?: return emptyList()
         val results = mutableListOf<SearchResponse>()
         for (index in 0 until array.length()) {
             val item = array.optJSONObject(index) ?: continue
@@ -157,32 +165,69 @@ class VerGnulaProvider : MainAPI() {
     ): Boolean {
         val document = app.get(data).document
         val servers = document.select("a.gn-srv[href]")
-        if (servers.isEmpty()) return false
+        if (servers.isEmpty()) {
+            Log.w(name, "La pagina $data no tiene ningun servidor")
+            return false
+        }
 
-        var found = false
+        var emitted = 0
+        // Se cuenta lo que se le pasa a la app: un extractor puede casar con
+        // la url y no entregar ningun enlace.
+        val linkCallback: (ExtractorLink) -> Unit = { link ->
+            emitted++
+            callback(link)
+        }
+
         for (server in servers) {
             val path = server.attr("href")
             if (path.isBlank()) continue
-            found = true
             val name = server.text().replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
                 .ifEmpty { "Server" }
 
             // Pagina intermedia: devuelve el iframe con el reproductor real.
-            val response = app.get(
-                if (path.startsWith("http")) path else "$mainUrl$path",
-                headers = mapOf("Referer" to data),
-            )
+            val response = try {
+                app.get(
+                    if (path.startsWith("http")) path else "$mainUrl$path",
+                    headers = mapOf("Referer" to data),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(name, "No se pudo leer la pagina intermedia del servidor $name: ${e.message}")
+                null
+            } ?: continue
             // El fragmento (#lang=SUB) solo lo usa el reproductor web: el
             // extractor de CloudStream lo tomaria como parte del codigo.
             val embed = response.document.selectFirst("div.Video iframe[src]")?.attr("src")
                 ?.takeIf { it.isNotBlank() }
                 ?.substringBefore("#")
-                ?: continue
-            if (!embed.startsWith("http")) continue
+            if (embed == null) {
+                Log.w(name, "El servidor $name no devolvio ningun iframe")
+                continue
+            }
+            if (!embed.startsWith("http")) {
+                Log.w(name, "El servidor $name devolvio un iframe no valido: $embed")
+                continue
+            }
 
-            loadExtractor(embed, data, subtitleCallback, callback)
+            // loadExtractor devuelve false cuando ningun extractor sabe
+            // resolver esa url.
+            val loaded = try {
+                loadExtractor(embed, data, subtitleCallback, linkCallback)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(name, "Fallo al resolver el reproductor $embed: ${e.message}")
+                false
+            }
+            if (!loaded) {
+                Log.w(name, "Ningun extractor pudo resolver el reproductor $embed ($name)")
+            }
         }
-        return found
+        if (emitted == 0) {
+            Log.w(name, "No se obtuvo ningun enlace para $data")
+        }
+        return emitted > 0
     }
 }
 

@@ -1,5 +1,6 @@
 package com.anonimo00.shared
 
+import android.util.Log
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.app
 import org.json.JSONObject
@@ -192,7 +193,10 @@ object SearchHelper {
                 }
             }
             out.toList()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            // Sin los titulos alternativos la busqueda sigue funcionando,
+            // pero hay que dejar constancia del fallo.
+            Log.w("SearchHelper", "No se pudieron pedir los titulos alternativos a TMDB: ${e.message}")
             emptyList()
         }
     }
@@ -217,7 +221,8 @@ object SearchHelper {
 
         suspend fun safeSearch(term: String): List<SearchResponse> = try {
             siteSearch(term)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(provider, "Fallo la busqueda \"$term\": ${e.message}")
             emptyList()
         }
 
@@ -270,7 +275,12 @@ object SearchHelper {
     ): List<SearchResponse> {
         val original = query.trim()
         if (original.length < 2) return emptyList()
-        val direct = try { siteSearch(original) } catch (_: Exception) { emptyList() }
+        val direct = try {
+            siteSearch(original)
+        } catch (e: Exception) {
+            Log.w(provider, "Fallo la busqueda rapida \"$original\": ${e.message}")
+            emptyList()
+        }
         val local = lookup(provider, original)
         val merged = rank(listOf(original), direct + local)
         merged.forEach { rememberTitle(provider, it) }

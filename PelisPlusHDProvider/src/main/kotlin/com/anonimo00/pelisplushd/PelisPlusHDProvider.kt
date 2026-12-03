@@ -1,5 +1,6 @@
 ﻿package com.anonimo00.pelisplushd
 
+import android.util.Log
 import com.anonimo00.shared.SearchHelper
 import com.lagradost.cloudstream3.Actor
 import com.lagradost.cloudstream3.ActorData
@@ -26,6 +27,7 @@ import com.lagradost.cloudstream3.newTvSeriesSearchResponse
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import kotlinx.coroutines.CancellationException
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
 
@@ -61,6 +63,9 @@ class PelisPlusHDProvider : MainAPI() {
         TvType.TvSeries,
         TvType.Anime,
     )
+
+    /** Margen para la carga de enlaces: cada reproductor se resuelve por separado. */
+    override val loadLinksTimeoutMs: Long = 180_000
 
     override val mainPage = mainPageOf(
         "peliculas" to "Peliculas",
@@ -235,13 +240,39 @@ class PelisPlusHDProvider : MainAPI() {
             val url = item.attr("url")
             if (url.isNotBlank()) links.putIfAbsent(url, names.getOrElse(index) { "Server" })
         }
-        if (links.isEmpty()) return false
+        if (links.isEmpty()) {
+            Log.w(name, "La pagina $data no tiene ningun reproductor")
+            return false
+        }
+
+        var emitted = 0
+        // Se cuenta lo que se le pasa a la app: un extractor puede casar con
+        // la url y no entregar ningun enlace.
+        val linkCallback: (ExtractorLink) -> Unit = { link ->
+            emitted++
+            callback(link)
+        }
 
         for ((url, name) in links) {
             // Los reproductores (Voe, Streamwish, Vidhide, Vidara...) los
             // resuelve el extractor que CloudStream ya trae.
-            loadExtractor(url, data, subtitleCallback, callback)
+            // loadExtractor devuelve false cuando ningun extractor sabe
+            // resolver esa url.
+            val loaded = try {
+                loadExtractor(url, data, subtitleCallback, linkCallback)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(name, "Fallo al resolver el reproductor $url: ${e.message}")
+                false
+            }
+            if (!loaded) {
+                Log.w(name, "Ningun extractor pudo resolver el reproductor $url ($name)")
+            }
         }
-        return true
+        if (emitted == 0) {
+            Log.w(name, "No se obtuvo ningun enlace para $data")
+        }
+        return emitted > 0
     }
 }

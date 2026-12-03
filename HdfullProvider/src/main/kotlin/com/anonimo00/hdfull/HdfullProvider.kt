@@ -4,6 +4,7 @@ import android.app.AlertDialog
 import android.content.Context
 import android.text.InputType
 import android.util.Base64
+import android.util.Log
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Toast
@@ -32,10 +33,12 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.getAndUnpack
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -75,6 +78,13 @@ class HdfullProvider(private val context: Context) : MainAPI() {
     override val hasChromecastSupport = true
     override val hasDownloadSupport = true
     override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries)
+
+    /**
+     * Margen para la carga de enlaces: cada servidor se intenta con su propio
+     * timeout (12 s) y puede haber hasta diez, asi que el limite por defecto
+     * se queda corto.
+     */
+    override val loadLinksTimeoutMs: Long = 240_000
 
     override val mainPage = mainPageOf(
         "peliculas" to "Peliculas",
@@ -493,19 +503,49 @@ class HdfullProvider(private val context: Context) : MainAPI() {
     ): Boolean {
         val page = try {
             withTimeout(15_000) { getPage(data) }
-        } catch (_: Exception) {
+        } catch (e: TimeoutCancellationException) {
+            Log.w(name, "La pagina $data tardo demasiado en cargar")
+            return false
+        } catch (e: CancellationException) {
+            // Cancelacion de la app (por ejemplo el limite global): hay que
+            // devolverla para que no se siga trabajando.
+            throw e
+        } catch (e: Exception) {
+            Log.w(name, "No se pudo leer la pagina $data: ${e.message}")
             return false
         } ?: return false
-        val ad = AD_REGEX.find(page.html)?.groupValues?.get(1) ?: return false
-        val array = runCatching { JSONArray(decodeAd(ad)) }.getOrNull() ?: return false
+        val ad = AD_REGEX.find(page.html)?.groupValues?.get(1)
+        if (ad == null) {
+            Log.w(name, "La pagina $data no tiene la variable con los servidores")
+            return false
+        }
+        val array = runCatching { JSONArray(decodeAd(ad)) }.getOrElse {
+            Log.w(name, "No se pudo descifrar la lista de servidores de $data: ${it.message}")
+            null
+        } ?: return false
+        if (array.length() == 0) {
+            Log.w(name, "La pagina $data no trae ningun servidor")
+            return false
+        }
 
-        var found = false
+        var emitted = 0
+        // Se cuenta lo que se le pasa a la app: un extractor puede casar con
+        // la url y no entregar ningun enlace.
+        val linkCallback: (ExtractorLink) -> Unit = { link ->
+            emitted++
+            callback(link)
+        }
+
         for (index in 0 until array.length()) {
             val server = array.optJSONObject(index) ?: continue
             val code = server.optString("code")
             if (code.isBlank()) continue
             val providerId = server.optInt("provider", -1)
-            val hoster = HOSTERS[providerId] ?: continue
+            val hoster = HOSTERS[providerId]
+            if (hoster == null) {
+                Log.w(name, "Servidor desconocido (id $providerId) en $data")
+                continue
+            }
             val url = hoster.url(code)
             val lang = server.optString("lang").takeIf { it.isNotBlank() }
             val quality = server.optString("quality").takeIf { it.isNotBlank() }
@@ -516,22 +556,35 @@ class HdfullProvider(private val context: Context) : MainAPI() {
             // Cada servidor se intenta de forma independiente con timeout corto:
             // si uno no responde (vidmoly/powvideo/etc. lentos o caídos), no
             // bloquea a los demás ni hace fallar toda la ficha.
-            try {
+            val loaded = try {
                 withTimeout(12_000) {
                     when (hoster.kind) {
                         // CloudStream ya tiene extractores para estos servidores.
-                        HosterKind.EXTRACTOR -> loadExtractor(url, data, subtitleCallback, callback)
+                        HosterKind.EXTRACTOR -> loadExtractor(url, data, subtitleCallback, linkCallback)
                         // Estos no: se extraen a mano.
-                        else -> extractDirect(hoster, url, code, data, name, callback)
+                        else -> extractDirect(hoster, url, code, data, name, linkCallback)
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: TimeoutCancellationException) {
+                // servidor lento: probamos con el siguiente
+                Log.w(name, "El servidor $name ($url) tardo demasiado en responder")
+                false
+            } catch (e: CancellationException) {
+                // Cancelacion de la app: hay que devolverla.
+                throw e
+            } catch (e: Exception) {
                 // servidor lento o muerto: probamos con el siguiente
+                Log.w(name, "El servidor $name ($url) no respondio: ${e.message}")
+                false
             }
-
-            found = true
+            if (!loaded) {
+                Log.w(name, "No se pudo obtener el enlace del servidor $name ($url)")
+            }
         }
-        return found
+        if (emitted == 0) {
+            Log.w(name, "No se obtuvo ningun enlace para $data")
+        }
+        return emitted > 0
     }
 
     /** Servidores que CloudStream no sabe extraer. */
@@ -542,8 +595,8 @@ class HdfullProvider(private val context: Context) : MainAPI() {
         referer: String,
         name: String,
         callback: (ExtractorLink) -> Unit,
-    ) {
-        when (hoster.kind) {
+    ): Boolean {
+        return when (hoster.kind) {
             HosterKind.POWVIDEO -> {
                 // powvideo esconde el player en un iframe con el sources
                 // empaquetado (P.A.C.K.E.R).
@@ -564,6 +617,9 @@ class HdfullProvider(private val context: Context) : MainAPI() {
                             this.referer = url
                         }
                     )
+                    true
+                } else {
+                    false
                 }
             }
 
@@ -585,7 +641,12 @@ class HdfullProvider(private val context: Context) : MainAPI() {
                                 this.referer = url
                             }
                         )
+                        true
+                    } else {
+                        false
                     }
+                } else {
+                    false
                 }
             }
 
@@ -599,10 +660,13 @@ class HdfullProvider(private val context: Context) : MainAPI() {
                             this.referer = url
                         }
                     )
+                    true
+                } else {
+                    false
                 }
             }
 
-            HosterKind.EXTRACTOR -> Unit
+            HosterKind.EXTRACTOR -> false
         }
     }
 

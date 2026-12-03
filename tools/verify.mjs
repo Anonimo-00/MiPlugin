@@ -344,10 +344,16 @@ async function verifyFastApi(name, site, api, imageBase) {
 
   const shows = await get(`${api}/listing/tvshows?page=1&postType=tvshows&postsPerPage=2`);
   const show = JSON.parse(shows.text).data.posts[0];
-  const eps = await get(`${api}/single/episodes/list?_id=${show._id}&season=1&page=1&postsPerPage=100`);
-  const epj = JSON.parse(eps.text);
-  const n = epj.data?.posts?.length || 0;
-  n ? ok(`serie "${show.title}": ${n} episodios (temporadas ${epj.data.seasons?.join(",")})`) : fail("serie: sin episodios");
+  // La API dice en que temporadas hay episodios: algunas series no tienen
+  // la temporada 1, asi que hay que preguntarlas todas.
+  const first = JSON.parse((await get(`${api}/single/episodes/list?_id=${show._id}&season=1&page=1&postsPerPage=100`)).text);
+  const seasons = first.data?.seasons?.length ? first.data.seasons : [1];
+  let n = 0;
+  for (const season of seasons) {
+    const eps = await get(`${api}/single/episodes/list?_id=${show._id}&season=${season}&page=1&postsPerPage=100`);
+    n += JSON.parse(eps.text).data?.posts?.length || 0;
+  }
+  n ? ok(`serie "${show.title}": ${n} episodios (temporadas ${seasons.join(",")})`) : fail("serie: sin episodios");
 }
 
 // ------------------------------------------------------------- AnimeOnline

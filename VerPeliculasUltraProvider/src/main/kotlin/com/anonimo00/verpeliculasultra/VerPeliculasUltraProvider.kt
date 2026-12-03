@@ -1,5 +1,6 @@
 ﻿package com.anonimo00.verpeliculasultra
 
+import android.util.Log
 import com.anonimo00.shared.SearchHelper
 import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.HomePageResponse
@@ -21,8 +22,10 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.getAndUnpack
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import kotlinx.coroutines.CancellationException
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
+import java.text.Normalizer
 
 /**
  * Proveedor de verpeliculasultra.com (peliculas en espanol latino).
@@ -49,6 +52,9 @@ class VerPeliculasUltraProvider : MainAPI() {
     override suspend fun quickSearch(query: String): List<SearchResponse> =
         SearchHelper.quickSearch(name, query) { siteSearch(it) }
     override val supportedTypes = setOf(TvType.Movie)
+
+    /** Margen para la carga de enlaces: hay varios servidores y el de hgcloud.to rota entre dominios. */
+    override val loadLinksTimeoutMs: Long = 180_000
 
     override val mainPage = mainPageOf(
         "lastnews/" to "Peliculas",
@@ -79,6 +85,16 @@ class VerPeliculasUltraProvider : MainAPI() {
 
     private fun cards(document: Element): List<SearchResponse> =
         document.select("#dle-content div.shortf").mapNotNull { it.toSearchResult() }
+
+    /**
+     * Normaliza una etiqueta de la ficha ("Año:", "Géneros:") para poder
+     * compararla sin depender de los acentos ni de como los codifique el
+     * servidor.
+     */
+    private fun normalizeLabel(label: String): String =
+        Normalizer.normalize(label.lowercase(), Normalizer.Form.NFD)
+            .replace(Regex("[\\u0300-\\u036f]"), "")
+            .trim()
 
     // ---------- main page ----------
 
@@ -119,11 +135,13 @@ class VerPeliculasUltraProvider : MainAPI() {
         var year: Int? = null
         val tags = mutableListOf<String>()
         for (item in document.select("div.film-info li")) {
-            val label = item.selectFirst("span.f-info-title")?.text()?.trim().orEmpty()
+            val label = normalizeLabel(item.selectFirst("span.f-info-title")?.text()?.trim().orEmpty())
             val value = item.selectFirst("span.f-info-text")?.text()?.trim().orEmpty()
             when {
-                label.startsWith("AÃ±o") -> year = value.toIntOrNull()
-                label.startsWith("GÃ©neros") || label.startsWith("Generos") -> {
+                // El sitio escribe "Año:" y "Géneros:" (antes se comparaba con
+                // una version mal codificada y nunca casaba con nada).
+                label.startsWith("ano") -> year = value.toIntOrNull()
+                label.startsWith("generos") -> {
                     tags += item.select("span.f-info-text a").map { it.text().trim() }
                 }
             }
@@ -152,27 +170,58 @@ class VerPeliculasUltraProvider : MainAPI() {
     ): Boolean {
         val document = app.get(data, headers = mapOf("Referer" to "$mainUrl/")).document
         val servers = document.select("div.play-btn-cont[data-src]")
-        if (servers.isEmpty()) return false
+        if (servers.isEmpty()) {
+            Log.w(name, "La pagina $data no tiene ningun reproductor")
+            return false
+        }
 
-        var found = false
+        var emitted = 0
+        // Se cuenta lo que se le pasa a la app: un extractor puede casar con
+        // la url y no entregar ningun enlace.
+        val linkCallback: (ExtractorLink) -> Unit = { link ->
+            emitted++
+            callback(link)
+        }
+
         for (server in servers) {
             val url = server.attr("data-src")
-            if (!url.startsWith("http")) continue
-            found = true
+            if (!url.startsWith("http")) {
+                Log.w(name, "Reproductor con url no valida en $data: $url")
+                continue
+            }
             val name = server.closest("div.tabs-sidebar-block")?.id() ?: "Server"
 
             if (url.contains("hgcloud.to")) {
-                val playlist = resolveHgCloud(url) ?: continue
-                callback.invoke(
+                val playlist = resolveHgCloud(url)
+                if (playlist == null) {
+                    Log.w(name, "No se pudo resolver el reproductor de hgcloud.to: $url")
+                    continue
+                }
+                linkCallback.invoke(
                     newExtractorLink(name, name, playlist, ExtractorLinkType.M3U8) {
                         this.referer = url
                     }
                 )
             } else {
-                loadExtractor(url, data, subtitleCallback, callback)
+                // loadExtractor devuelve false si ningun extractor sabe
+                // resolver esa url.
+                val loaded = try {
+                    loadExtractor(url, data, subtitleCallback, linkCallback)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(name, "Fallo al resolver el reproductor $url: ${e.message}")
+                    false
+                }
+                if (!loaded) {
+                    Log.w(name, "Ningun extractor pudo resolver el reproductor $url")
+                }
             }
         }
-        return found
+        if (emitted == 0) {
+            Log.w(name, "No se obtuvo ningun enlace para $data")
+        }
+        return emitted > 0
     }
 
     /**
@@ -183,10 +232,17 @@ class VerPeliculasUltraProvider : MainAPI() {
     private suspend fun resolveHgCloud(url: String): String? {
         val id = url.substringAfterLast("/e/").substringBefore("?")
         for (domain in HG_CLOUD_DOMAINS) {
-            val html = app.get(
-                "https://$domain/e/$id",
-                headers = mapOf("Referer" to "$mainUrl/"),
-            ).text
+            val html = try {
+                app.get(
+                    "https://$domain/e/$id",
+                    headers = mapOf("Referer" to "$mainUrl/"),
+                ).text
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(name, "El dominio $domain no respondio para $url: ${e.message}")
+                continue
+            }
             val unpacked = getAndUnpack(html)
             val links = HLS_REGEX.findAll(unpacked).associate { it.groupValues[1] to it.groupValues[2] }
             if (links.isEmpty()) continue

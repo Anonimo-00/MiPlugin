@@ -1,5 +1,6 @@
 ﻿package com.anonimo00.serieslan
 
+import android.util.Log
 import com.anonimo00.shared.SearchHelper
 import com.anonimo00.shared.VimeosBridge
 import com.lagradost.cloudstream3.HomePageList
@@ -22,6 +23,7 @@ import com.lagradost.cloudstream3.newTvSeriesSearchResponse
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -29,10 +31,10 @@ import org.json.JSONObject
  * Proveedor de serieslan.live (series y animes en espanol latino).
  *
  * El sitio es una SPA React: todo el contenido sale de su API
- * (`/api/rest/v1/`), sin necesidad de Cloudflare ni de sesiÃ³n.
+ * (`/api/rest/v1/`), sin necesidad de Cloudflare ni de sesión.
  *
- *  - CatÃ¡logo: `GET /listing?kind=serie&order=recent&page=N`
- *  - BÃºsqueda: `GET /search?q=`
+ *  - Catálogo: `GET /listing?kind=serie&order=recent&page=N`
+ *  - Búsqueda: `GET /search?q=`
  *  - Episodios: `GET /episode-seasons?item_id=..` y `GET /episodes?item_id=..&season=N`
  *  - Reproductor: el episodio trae la url del player
  *    (`player.serieslan.live/e/tv/<tmdb>/<temporada>/<episodio>`), que a su vez
@@ -93,7 +95,10 @@ class SeriesLanProvider : MainAPI() {
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val response = app.get("$apiBase/listing?kind=serie&order=${request.data}&page=$page&limit=24")
-        val root = runCatching { JSONObject(response.text) }.getOrNull()
+        val root = runCatching { JSONObject(response.text) }.getOrElse {
+            Log.w(name, "El listado ${request.data} (pagina $page) no devolvio un JSON valido: ${it.message}")
+            null
+        }
         val list = root?.items()?.mapNotNull { it.toSearchResponse() } ?: emptyList()
         val pagination = root?.optJSONObject("pagination")
         val hasNext = pagination?.optBoolean("has_next") ?: false
@@ -116,7 +121,10 @@ class SeriesLanProvider : MainAPI() {
     override suspend fun search(query: String, page: Int): SearchResponseList? {
         val encoded = java.net.URLEncoder.encode(query.trim(), "UTF-8")
         val response = app.get("$apiBase/search?q=$encoded&page=$page&limit=24")
-        val root = runCatching { JSONObject(response.text) }.getOrNull() ?: return null
+        val root = runCatching { JSONObject(response.text) }.getOrElse {
+            Log.w(name, "La busqueda \"$query\" (pagina $page) no devolvio un JSON valido: ${it.message}")
+            null
+        } ?: return null
         val list = root.items().mapNotNull { it.toSearchResponse() }
         val pagination = root.optJSONObject("pagination")
         val hasNext = pagination?.optBoolean("has_next") ?: false
@@ -126,7 +134,10 @@ class SeriesLanProvider : MainAPI() {
     private suspend fun searchPage(query: String, page: Int): List<SearchResponse> {
         val encoded = java.net.URLEncoder.encode(query.trim(), "UTF-8")
         val response = app.get("$apiBase/search?q=$encoded&page=$page&limit=24")
-        val root = runCatching { JSONObject(response.text) }.getOrNull()
+        val root = runCatching { JSONObject(response.text) }.getOrElse {
+            Log.w(name, "La busqueda \"$query\" (pagina $page) no devolvio un JSON valido: ${it.message}")
+            null
+        }
         return root?.items()?.mapNotNull { it.toSearchResponse() } ?: emptyList()
     }
 
@@ -135,8 +146,15 @@ class SeriesLanProvider : MainAPI() {
     override suspend fun load(url: String): LoadResponse? {
         val slug = url.trimEnd('/').substringAfterLast('/')
         val response = app.get("$apiBase/content/serie/$slug")
-        val root = runCatching { JSONObject(response.text) }.getOrNull() ?: return null
-        val item = root.optJSONObject("item") ?: return null
+        val root = runCatching { JSONObject(response.text) }.getOrElse {
+            Log.w(name, "La ficha $slug no devolvio un JSON valido: ${it.message}")
+            null
+        } ?: return null
+        val item = root.optJSONObject("item")
+        if (item == null) {
+            Log.w(name, "La ficha $slug no tiene la entrada \"item\"")
+            return null
+        }
 
         val title = item.optString("title").ifBlank { slug }
         val poster = posterOf(item)
@@ -161,9 +179,15 @@ class SeriesLanProvider : MainAPI() {
 
     /** Episodios de todas las temporadas de la serie. */
     private suspend fun episodesOf(itemId: Int): List<com.lagradost.cloudstream3.Episode> {
-        if (itemId <= 0) return emptyList()
+        if (itemId <= 0) {
+            Log.w(name, "La entrada no tiene catalog_item_id, no se pueden pedir sus episodios")
+            return emptyList()
+        }
         val seasonsResponse = app.get("$apiBase/episode-seasons?item_id=$itemId")
-        val seasonsRoot = runCatching { JSONObject(seasonsResponse.text) }.getOrNull()
+        val seasonsRoot = runCatching { JSONObject(seasonsResponse.text) }.getOrElse {
+            Log.w(name, "No se pudieron leer las temporadas de $itemId: ${it.message}")
+            null
+        }
         val seasons = seasonsRoot?.optJSONArray("seasons")?.let { array ->
             (0 until array.length()).mapNotNull { array.optJSONObject(it)?.optInt("season") }
         } ?: emptyList()
@@ -171,8 +195,15 @@ class SeriesLanProvider : MainAPI() {
         val episodes = mutableListOf<com.lagradost.cloudstream3.Episode>()
         for (season in seasons.ifEmpty { listOf(1) }) {
             val response = app.get("$apiBase/episodes?item_id=$itemId&season=$season&limit=100&page=1")
-            val root = runCatching { JSONObject(response.text) }.getOrNull() ?: continue
-            val array = root.optJSONArray("episodes") ?: continue
+            val root = runCatching { JSONObject(response.text) }.getOrElse {
+                Log.w(name, "No se pudieron leer los episodios de la temporada $season: ${it.message}")
+                null
+            } ?: continue
+            val array = root.optJSONArray("episodes")
+            if (array == null) {
+                Log.w(name, "La temporada $season no trae la lista de episodios")
+                continue
+            }
             for (index in 0 until array.length()) {
                 val episode = array.optJSONObject(index) ?: continue
                 val path = episode.optString("url")
@@ -190,6 +221,9 @@ class SeriesLanProvider : MainAPI() {
                 }
             }
         }
+        if (episodes.isEmpty()) {
+            Log.w(name, "La entrada $itemId no devolvio ningun episodio")
+        }
         return episodes
     }
 
@@ -202,17 +236,48 @@ class SeriesLanProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit,
     ): Boolean {
         // El dato lleva la url del episodio y la del player.
-        val parsed = runCatching { JSONObject(data) }.getOrNull() ?: return false
+        val parsed = runCatching { JSONObject(data) }.getOrElse {
+            Log.w(name, "El dato del episodio no es un JSON valido: ${it.message}")
+            null
+        } ?: return false
         val episodeUrl = parsed.optString("first")
         val playerUrl = parsed.optString("second")
-        if (playerUrl.isBlank()) return false
+        if (playerUrl.isBlank()) {
+            Log.w(name, "El dato del episodio no trae la url del reproductor")
+            return false
+        }
 
         val playerPage = app.get(playerUrl, headers = mapOf("Referer" to episodeUrl)).text
-        val embed = IFRAME_REGEX.find(playerPage)?.groupValues?.get(1) ?: return false
-        if (!embed.startsWith("http")) return false
+        val embed = IFRAME_REGEX.find(playerPage)?.groupValues?.get(1)
+        if (embed == null) {
+            Log.w(name, "El reproductor $playerUrl no tiene ningun iframe")
+            return false
+        }
+        if (!embed.startsWith("http")) {
+            Log.w(name, "El reproductor $playerUrl trae un iframe no valido: $embed")
+            return false
+        }
 
-        val media = VimeosBridge.resolve(embed, playerUrl) ?: return false
-        callback.invoke(
+        val media = try {
+            VimeosBridge.resolve(embed, playerUrl)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(name, "Fallo al resolver el reproductor $embed: ${e.message}")
+            null
+        }
+        if (media == null) {
+            Log.w(name, "El reproductor $embed no devolvio ninguna fuente")
+            return false
+        }
+        var emitted = 0
+        // Se cuenta lo que se le pasa a la app para saber si hay enlaces de
+        // verdad y no solo datos sin resolver.
+        val linkCallback: (ExtractorLink) -> Unit = { link ->
+            emitted++
+            callback(link)
+        }
+        linkCallback.invoke(
             newExtractorLink("Server", "Server", media.m3u8, ExtractorLinkType.M3U8) {
                 this.referer = "https://vimeos.net/"
             }
@@ -220,7 +285,7 @@ class SeriesLanProvider : MainAPI() {
         for ((language, subtitle) in media.subtitles) {
             subtitleCallback.invoke(SubtitleFile(language, subtitle))
         }
-        return true
+        return emitted > 0
     }
 
     companion object {
