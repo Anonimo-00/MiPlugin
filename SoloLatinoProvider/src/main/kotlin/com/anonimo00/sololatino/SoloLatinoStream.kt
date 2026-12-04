@@ -1,5 +1,6 @@
 package com.anonimo00.sololatino
 
+import android.webkit.CookieManager
 import kotlinx.coroutines.delay
 
 /**
@@ -64,8 +65,17 @@ internal object SoloLatinoStream {
                 val page = requestHeaders["referer"] ?: referer ?: playerUrl
                 val streamHeaders = buildMap {
                     put("Referer", page)
+                    // El reproductor de CloudStream usa su propio user-agent
+                    // (y a veces no manda cookies): muchos CDN los rechazan,
+                    // asi que se repite el del navegador.
+                    put("User-Agent", SoloLatinoWeb.browserUserAgent())
                     requestHeaders["origin"]?.let { put("Origin", it) }
                     requestHeaders["cookie"]?.let { put("Cookie", it) }
+                    // Cookies que tiene el navegador para ese dominio.
+                    runCatching { CookieManager.getInstance().getCookie(stream) }
+                        .getOrNull()
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { put("Cookie", it) }
                 }
                 android.util.Log.d(
                     SoloLatinoWeb.TAG,

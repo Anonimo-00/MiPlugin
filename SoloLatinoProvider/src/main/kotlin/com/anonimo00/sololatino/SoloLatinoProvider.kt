@@ -324,6 +324,21 @@ class SoloLatinoProvider : MainAPI() {
                     }
                 )
             }
+            android.util.Log.d(
+                SoloLatinoWeb.TAG,
+                "enlaces entregados: " + direct.joinToString {
+                    "${it.name} ${it.kind} ${it.url.take(70)} (${it.headers.keys})"
+                },
+            )
+            // Ademas se ofrece el reproductor externo: el extractor de
+            // CloudStream lo sabe resolver y sirve de alternativa si el
+            // enlace directo no se reproduce.
+            val embed = links.firstOrNull { it.kind == SoloLatinoKind.EMBED }
+            if (embed != null) {
+                runCatching {
+                    loadExtractor(embed.url, embed.referer, subtitleCallback, callback)
+                }
+            }
             return true
         }
         var found = false

@@ -173,6 +173,14 @@ internal object SoloLatinoWeb {
     }
 
     /**
+     * User-agent del navegador.
+     *
+     * Se manda tambien en los enlaces de video: el reproductor de
+     * CloudStream usa el suyo propio y algunos CDN lo rechazan.
+     */
+    internal fun browserUserAgent(): String = currentUserAgent()
+
+    /**
      * Cambia el user-agent a uno de escritorio y vuelve a cargar la pagina.
      *
      * Se usa cuando el sitio dice que el navegador no es compatible: con el
