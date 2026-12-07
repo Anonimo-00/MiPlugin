@@ -9,10 +9,10 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -21,10 +21,12 @@ import com.anonimo00.dlnacaster.http.LocalHttpServer
 import com.anonimo00.dlnacaster.media.VideoFiles
 import com.anonimo00.dlnacaster.net.NetworkUtils
 import com.anonimo00.dlnacaster.net.SubnetScanner
+import com.anonimo00.dlnacaster.player.PlayerBridge
 import com.anonimo00.dlnacaster.soap.AvTransportClient
 import com.anonimo00.dlnacaster.ssdp.SsdpDiscovery
 import com.anonimo00.dlnacaster.upnp.UpnpDescriptor
 import com.anonimo00.dlnacaster.upnp.UpnpDevice
+import java.io.File
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,17 +34,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Integracion con la interfaz de CloudStream.
+ * Integracion con el reproductor de CloudStream.
  *
- * El boton va en la pantalla de descargas. Esa pantalla es el fragment
- * `com.lagradost.cloudstream3.ui.download.DownloadFragment`, que cuelga del
- * `NavHostFragment` de `MainActivity`, asi que se buscan los fragments de
- * forma **recursiva** (los fragments de un NavHostFragment viven en su
- * `childFragmentManager`, no en el de la activity).
+ * El boton se pone **dentro del reproductor**, en la misma fila que los
+ * demas botones (Bloquear, Redimensionar, Fuente, Siguiente episodio), para
+ * que se vea igual que ellos y se oculte cuando el reproductor esconde los
+ * controles (por ejemplo al pausar).
  *
- * El boton se coloca en la barra superior de esa pantalla (`downloadAppbar`),
- * con el color de acento del tema y en formato de pastilla pequena, para
- * que no tape la lista ni aparezca en el reproductor.
+ * Al pulsarlo:
+ *  - se buscan los televisores DLNA de la red,
+ *  - se elige uno y se le manda lo que se esta reproduciendo ahora mismo
+ *    (el enlace lo da `CS3IPlayer.currentLink`),
+ *  - y se queda vigilando: cuando cambia de episodio, el nuevo enlace se
+ *    manda al televisor automaticamente, para que la serie continue alli.
  */
 object DlnaUi {
 
@@ -62,14 +66,20 @@ object DlnaUi {
     /** Pantalla que se esta vigilando (referencia debil para no filtrarla). */
     private var watched: WeakReference<Activity>? = null
 
-    /** true si el sondeo del boton esta activo. */
+    /** true si el sondeo esta activo. */
     private var polling = false
 
-    /**
-     * Se llama al volver a primer plano: coloca el boton si procede y keeps
-     * vigilando la pantalla (al cambiar de pestana el fragment se recrea y
-     * hay que volver a colocar el boton).
-     */
+    /** Sesion de transmision activa (televisor + ultimo enlace enviado). */
+    private var session: Session? = null
+
+    /** Datos de la transmision en curso. */
+    private data class Session(
+        val device: UpnpDevice,
+        var lastUrl: String,
+        var lastName: String,
+    )
+
+    /** Se llama al volver a primer plano. */
     fun onResume(activity: Activity) {
         watched = WeakReference(activity)
         placeButton(activity)
@@ -83,7 +93,7 @@ object DlnaUi {
         }
     }
 
-    /** Sondeo: coloca el boton cada segundo mientras la pantalla esta viva. */
+    /** Sondeo: coloca el boton y vigila el enlace que se reproduce. */
     private fun startPolling() {
         if (polling) return
         polling = true
@@ -94,136 +104,141 @@ object DlnaUi {
         override fun run() {
             val activity = watched?.get()
             if (activity == null || activity.isFinishing ||
-                (Build.VERSION.SDK_INT >= 17 && activity.isDestroyed)
+                (Build.VERSION.SDK_INT >= 23 && activity.isDestroyed)
             ) {
                 polling = false
                 return
             }
             placeButton(activity)
-            handler.postDelayed(this, 1_000)
+            followEpisode(activity)
+            handler.postDelayed(this, 1_500)
         }
     }
 
-    /** Busca la pantalla de descargas y coloca el boton (si no esta ya). */
+    /**
+     * Si hay una transmision activa y el enlace que se reproduce ha
+     * cambiado (nuevo episodio), se manda el nuevo al televisor.
+     */
+    private fun followEpisode(activity: Activity) {
+        val current = session ?: return
+        val playing = runCatching { PlayerBridge.currentLink(activity) }.getOrNull() ?: return
+        if (playing.url == current.lastUrl) return
+        Log.d(TAG, "Nuevo enlace en el reproductor: ${playing.name} -> ${current.device.friendlyName}")
+        current.lastUrl = playing.url
+        current.lastName = playing.name
+        CoroutineScope(Dispatchers.IO).launch {
+            val ok = AvTransportClient.setUri(current.device, playing.url, playing.name) &&
+                AvTransportClient.play(current.device)
+            withContext(Dispatchers.Main) {
+                Toast.makeText(
+                    activity,
+                    if (ok) "Enviado al televisor: ${playing.name}" else "El televisor no acepto el nuevo capitulo",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
+
+    /** Busca el reproductor y coloca el boton en la fila de controles. */
     private fun placeButton(activity: Activity) {
         runCatching {
             val root = activity.window?.decorView?.findViewById<ViewGroup>(android.R.id.content)
                 ?: return
             if (root.findViewWithTag<View>(BUTTON_TAG) != null) return
-            val container = findDownloadsContainer(activity, root) ?: return
-            val button = buildButton(activity)
-            container.addView(button, buttonParams(container, activity))
-            Log.d(TAG, "Boton de DLNA anadido a ${activity.javaClass.simpleName}")
+            val playerView = findPlayerFragmentView(activity) ?: return
+            val sibling = findById(playerView, activity, "playerSourcesBtt")
+                ?: findById(playerView, activity, "playerLock")
+                ?: findById(playerView, activity, "playerSkipEpisode")
+            val container = findControlsContainer(playerView, activity)
+                ?: (playerView as? ViewGroup)
+                ?: return
+            val button = buildButton(activity, sibling)
+            container.addView(button, buttonParams(sibling, activity))
+            Log.d(TAG, "Boton de DLNA anadido al reproductor")
         }.onFailure {
             Log.w(TAG, "No se pudo anadir el boton de DLNA: ${it.message}")
         }
     }
 
-    /** Parametros del boton segun el contenedor. */
-    private fun buttonParams(container: ViewGroup, activity: Activity): ViewGroup.LayoutParams {
-        val margin = dp(activity, 8)
-        return if (container is LinearLayout) {
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                marginStart = margin
-                topMargin = margin
-                bottomMargin = margin
-            }
-        } else {
-            ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                (this as? ViewGroup.MarginLayoutParams)?.marginStart = margin
-            }
-        }
-    }
-
-    /**
-     * Devuelve el contenedor donde va el boton:
-     *  - la barra superior del fragment de descargas, o
-     *  - el fragment entero, o
-     *  - (respaldo) el contenedor del NavHost si la pestana seleccionada es
-     *    la de descargas.
-     */
-    private fun findDownloadsContainer(activity: Activity, root: ViewGroup): ViewGroup? {
-        val fragmentView = findDownloadsFragmentView(activity)
-        if (fragmentView != null) {
-            Log.d(TAG, "Fragment de descargas: ${fragmentView.javaClass.name}")
-            val appBar = findById(fragmentView, activity, "downloadAppbar")
-                ?: findById(fragmentView, activity, "downloadStorageAppbar")
-            if (appBar is ViewGroup) return appBar
-            // Respaldo: la primera barra horizontal de la pantalla (donde
-            // suele estar el titulo "Descargas").
-            findHorizontalBar(fragmentView)?.let { return it }
-            if (fragmentView is ViewGroup) return fragmentView
-        } else {
-            Log.d(TAG, "No hay fragment de descargas visible")
-        }
-        // Respaldo: si la pestana activa del menu inferior es la de
-        // descargas, se pone el boton junto al contenedor de navegacion.
-        if (isDownloadsTab(activity, root)) {
-            val navHost = findById(root, activity, "navHostFragment")
-            val parent = navHost?.parent as? ViewGroup
+    /** Contenedor donde viven los botones del reproductor. */
+    private fun findControlsContainer(view: View, activity: Activity): ViewGroup? {
+        // Lo normal: ponerlo junto a los botones que ya existen.
+        for (name in listOf("playerSourcesBtt", "playerLock", "playerSkipEpisode", "playerSpeedBtt")) {
+            val sibling = findById(view, activity, name) ?: continue
+            val parent = sibling.parent as? ViewGroup
             if (parent != null) return parent
         }
+        // Respaldo: la barra horizontal de controles.
+        val scroll = findById(view, activity, "playerControlsScroll")
+        if (scroll is ViewGroup && scroll.childCount > 0) {
+            val child = scroll.getChildAt(0)
+            if (child is ViewGroup) return child
+        }
+        val bottom = findById(view, activity, "bottomPlayerBar")
+        if (bottom is ViewGroup) return bottom
         return null
     }
 
-    /** Barra horizontal de la pantalla (la que lleva el titulo). */
-    private fun findHorizontalBar(root: View): ViewGroup? {
-        val queue = ArrayDeque<View>()
-        queue.add(root)
-        var firstHorizontal: ViewGroup? = null
-        while (queue.isNotEmpty()) {
-            val view = queue.removeFirst()
-            if (view is LinearLayout && view.orientation == LinearLayout.HORIZONTAL) {
-                val hasTitle = (0 until view.childCount).any { index ->
-                    val child = view.getChildAt(index)
-                    child is TextView && child.text?.toString()
-                        ?.contains("descarg", ignoreCase = true) == true
-                }
-                if (hasTitle) return view
-                if (firstHorizontal == null) firstHorizontal = view
-            }
-            if (view is ViewGroup) {
-                for (index in 0 until view.childCount) queue.add(view.getChildAt(index))
-            }
+    /** Parametros del boton, copiando los del boton hermano. */
+    private fun buttonParams(sibling: View?, activity: Activity): ViewGroup.LayoutParams {
+        val params = sibling?.layoutParams?.let { ViewGroup.LayoutParams(it) }
+            ?: ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        val margin = dp(activity, 4)
+        (params as? ViewGroup.MarginLayoutParams)?.let {
+            it.marginStart = margin
+            it.marginEnd = margin
         }
-        return firstHorizontal
+        return params
     }
 
-    /**
-     * Vista del fragment de descargas (buscando tambien dentro de los
-     * childFragmentManager de los fragments).
-     */
-    private fun findDownloadsFragmentView(activity: Activity): View? {
+    /** Crea el boton con el mismo aspecto que sus hermanos. */
+    private fun buildButton(activity: Activity, sibling: View?): Button = Button(activity).apply {
+        text = "DLNA"
+        textSize = 11f
+        isAllCaps = false
+        setTextColor(0xFFFFFFFF.toInt())
+        val padding = dp(activity, 10)
+        setPadding(padding, dp(activity, 6), padding, dp(activity, 6))
+        // Se copia el fondo del boton hermano (los MaterialButton de CS3).
+        val background = sibling?.background?.constantState?.newDrawable()?.mutate()
+        if (background != null) {
+            this.background = background
+        } else {
+            this.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(activity, 18).toFloat()
+                setColor(0x33FFFFFF)
+            }
+        }
+        tag = BUTTON_TAG
+        setOnClickListener { showDevicePicker(activity) }
+    }
+
+    /** Vista del fragment del reproductor (si esta en pantalla). */
+    private fun findPlayerFragmentView(activity: Activity): View? {
         val manager = runCatching {
             val method = activity.javaClass.methods.firstOrNull {
                 it.name == "getSupportFragmentManager" && it.parameterCount == 0
             } ?: return null
             method.invoke(activity)
         }.getOrNull() ?: return null
-        val fragments = collectFragments(manager)
-        val download = fragments.firstOrNull { fragment ->
+        val fragment = collectFragments(manager).firstOrNull { fragment ->
             val name = fragment.javaClass.name
-            name.contains("ui.download") && !name.contains("player")
+            name.contains("ui.player") && !name.contains("downloaded")
         } ?: return null
         val view = runCatching {
-            val method = download.javaClass.methods.firstOrNull {
+            val method = fragment.javaClass.methods.firstOrNull {
                 it.name == "getView" && it.parameterCount == 0
             } ?: return null
-            method.invoke(download) as? View
+            method.invoke(fragment) as? View
         }.getOrNull() ?: return null
-        // Solo si esta visible: si no, el fragment no es el de la pantalla
-        // actual.
         return if (view.isShown) view else null
     }
 
-    /** Todos los fragments, incluidos los de los NavHostFragment. */
+    /** Todos los fragments (incluidos los de los NavHostFragment). */
     private fun collectFragments(manager: Any?): List<Any> {
         if (manager == null) return emptyList()
         val direct = runCatching {
@@ -247,47 +262,6 @@ object DlnaUi {
         return result
     }
 
-    /** true si la pestana seleccionada del menu inferior es Descargas. */
-    private fun isDownloadsTab(activity: Activity, root: ViewGroup): Boolean {
-        val navigation = findNavigationView(root) ?: return false
-        val title = selectedTitle(navigation)
-        return title.contains("descarga", ignoreCase = true) ||
-            title.contains("download", ignoreCase = true)
-    }
-
-    /** Titulo del elemento seleccionado del menu. */
-    private fun selectedTitle(navigation: View): String {
-        val item = runCatching {
-            val method = navigation.javaClass.methods.firstOrNull {
-                it.name == "getSelectedItem" && it.parameterCount == 0
-            } ?: return ""
-            method.invoke(navigation)
-        }.getOrNull() ?: return ""
-        return runCatching {
-            val titleMethod = item.javaClass.methods.firstOrNull {
-                it.name == "getTitle" && it.parameterCount == 0
-            } ?: return ""
-            titleMethod.invoke(item)?.toString().orEmpty()
-        }.getOrDefault("")
-    }
-
-    /** Busca el menu de navegacion inferior. */
-    private fun findNavigationView(root: ViewGroup): View? {
-        val queue = ArrayDeque<View>()
-        queue.add(root)
-        while (queue.isNotEmpty()) {
-            val view = queue.removeFirst()
-            val name = view.javaClass.name
-            if (name.contains("BottomNavigationView") || name.contains("NavigationBarView")) {
-                return view
-            }
-            if (view is ViewGroup) {
-                for (index in 0 until view.childCount) queue.add(view.getChildAt(index))
-            }
-        }
-        return null
-    }
-
     /** Busca un id de recurso por nombre (sin depender de la clase R). */
     private fun findById(root: View, activity: Activity, name: String): View? {
         val id = activity.resources.getIdentifier(name, "id", activity.packageName)
@@ -295,47 +269,11 @@ object DlnaUi {
         return runCatching { root.findViewById<View>(id) }.getOrNull()
     }
 
-    /** Crea el boton (pequeno, con los colores del tema). */
-    private fun buildButton(activity: Activity): TextView = TextView(activity).apply {
-        text = "DLNA"
-        textSize = 12f
-        gravity = Gravity.CENTER
-        includeFontPadding = false
-        val accent = themeColor(activity)
-        setTextColor(accent)
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(activity, 18).toFloat()
-            setColor(accent and 0x33FFFFFF)
-            setStroke(dp(activity, 1), accent and 0x99FFFFFF.toInt())
-        }
-        val padH = dp(activity, 14)
-        val padV = dp(activity, 7)
-        setPadding(padH, padV, padH, padV)
-        tag = BUTTON_TAG
-        setOnClickListener { showDevicePicker(activity) }
-    }
-
-    /** Color de acento del tema de la app. */
-    @Suppress("DEPRECATION")
-    private fun themeColor(activity: Activity): Int {
-        val value = TypedValue()
-        val resolved = activity.theme.resolveAttribute(android.R.attr.colorAccent, value, true)
-        val color = if (resolved && value.resourceId != 0) {
-            runCatching { activity.resources.getColor(value.resourceId) }.getOrDefault(0xFF2196F3.toInt())
-        } else if (resolved) {
-            value.data
-        } else {
-            0xFF2196F3.toInt()
-        }
-        return if (color == 0) 0xFF2196F3.toInt() else color
-    }
-
     private fun dp(context: Context, value: Int): Int = (value * context.resources.displayMetrics.density).toInt()
 
     /**
-     * Muestra la lista de televisores encontrados y, al elegir uno, los
-     * videos descargados.
+     * Muestra la lista de televisores encontrados y, al elegir uno, manda
+     * lo que se esta reproduciendo.
      */
     fun showDevicePicker(activity: Activity) {
         val context = appContext ?: activity
@@ -448,7 +386,7 @@ object DlnaUi {
                 ).show()
                 return@launch
             }
-            showFilePicker(activity, device)
+            showDeviceList(activity, listOf(device))
         }
     }
 
@@ -461,14 +399,129 @@ object DlnaUi {
         AlertDialog.Builder(activity)
             .setTitle("Transmitir a un televisor")
             .setItems(labels) { _, which ->
-                showFilePicker(activity, devices[which])
+                castCurrent(activity, devices[which])
             }
             .setNegativeButton("Cancelar", null)
             .show()
     }
 
-    /** Lista de videos descargados. */
-    private fun showFilePicker(activity: Activity, device: UpnpDevice) {
+    /** Manda al televisor lo que se esta reproduciendo ahora. */
+    private fun castCurrent(activity: Activity, device: UpnpDevice) {
+        val playing = runCatching { PlayerBridge.currentLink(activity) }.getOrNull()
+        if (playing == null) {
+            AlertDialog.Builder(activity)
+                .setTitle("No se ha podido leer lo que se reproduce")
+                .setMessage(
+                    "El reproductor no ha dado ningun enlace. Puedes enviar en su " +
+                        "lugar un video que ya tengas descargado.",
+                )
+                .setPositiveButton("Enviar una descarga") { _, _ ->
+                    pickDownloadedFile(activity, device)
+                }
+                .setNegativeButton("Cerrar", null)
+                .show()
+            return
+        }
+        // Si lo que se reproduce esta en el movil, el TV no puede abrirlo
+        // directamente: se sirve por HTTP desde aqui.
+        val local = playing.localFile
+        if (local != null) {
+            sendLocalFile(activity, device, local, playing.name)
+            return
+        }
+        send(activity, device, playing.url, playing.name)
+    }
+
+    /** Envia un archivo del movil sirviéndolo por HTTP. */
+    private fun sendLocalFile(
+        activity: Activity,
+        device: UpnpDevice,
+        file: File,
+        name: String,
+    ) {
+        val context = appContext ?: activity
+        val progress = AlertDialog.Builder(activity)
+            .setMessage("Transmitiendo $name...")
+            .setCancelable(false)
+            .create()
+        progress.show()
+        CoroutineScope(Dispatchers.Main).launch {
+            val result = withContext(Dispatchers.IO) {
+                val ip = NetworkUtils.localIpAddress(context)
+                if (ip == null) {
+                    "No se ha podido Averiguar la IP local del telefono"
+                } else {
+                    val extension = file.extension.ifBlank { "mp4" }
+                    val subtitles = subtitleOf(file)
+                    val base = server.start(
+                        address = ip,
+                        video = file,
+                        subtitles = subtitles,
+                        videoPath = "/media.$extension",
+                    )
+                    if (base == null) {
+                        "No se pudo arrancar el servidor HTTP"
+                    } else {
+                        val media = server.url("/media.$extension")
+                        val subtitleUrl = subtitles?.let { server.url("/subs.srt") }
+                        val ok = AvTransportClient.setUri(device, media, name, subtitleUrl) &&
+                            AvTransportClient.play(device)
+                        if (ok) "Enviado a ${device.friendlyName}: $name" else "El televisor no acepto la orden"
+                    }
+                }
+            }
+            progress.dismiss()
+            if (result.startsWith("Enviado")) {
+                session = Session(device, "file://${file.absolutePath}", name)
+                runCatching { PlayerBridge.pauseLocal(activity) }
+            }
+            Toast.makeText(activity, result, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /** Subtitulo con el mismo nombre que el video. */
+    private fun subtitleOf(file: File): File? {
+        val folder = file.parentFile ?: return null
+        val base = file.nameWithoutExtension
+        return folder.listFiles()?.firstOrNull { candidate ->
+            candidate.isFile && candidate.extension.equals("srt", ignoreCase = true) &&
+                candidate.nameWithoutExtension.equals(base, ignoreCase = true)
+        }
+    }
+
+    /** Envia un enlace al televisor y abre la sesion de seguimiento. */
+    private fun send(activity: Activity, device: UpnpDevice, url: String, name: String) {
+        val progress = AlertDialog.Builder(activity)
+            .setMessage("Transmitiendo a ${device.friendlyName}...")
+            .setCancelable(false)
+            .create()
+        progress.show()
+        CoroutineScope(Dispatchers.Main).launch {
+            val ok = withContext(Dispatchers.IO) {
+                AvTransportClient.setUri(device, url, name) && AvTransportClient.play(device)
+            }
+            progress.dismiss()
+            if (ok) {
+                session = Session(device, url, name)
+                // Se pausa el movil para no oirlo a la vez que en la TV.
+                runCatching { PlayerBridge.pauseLocal(activity) }
+                Toast.makeText(
+                    activity,
+                    "Enviado a ${device.friendlyName}: $name",
+                    Toast.LENGTH_LONG,
+                ).show()
+            } else {
+                Toast.makeText(
+                    activity,
+                    "El televisor no acepto la orden",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
+
+    /** Opcion secundaria: enviar un video ya descargado. */
+    private fun pickDownloadedFile(activity: Activity, device: UpnpDevice) {
         ensurePermission(activity) {
             val videos = VideoFiles.list(appContext ?: activity)
             if (videos.isEmpty()) {
@@ -485,18 +538,18 @@ object DlnaUi {
             AlertDialog.Builder(activity)
                 .setTitle("Que video se reproduce en ${device.friendlyName}?")
                 .setItems(labels) { _, which ->
-                    cast(activity, device, videos[which])
+                    castFile(activity, device, videos[which])
                 }
                 .setNegativeButton("Cancelar", null)
                 .show()
         }
     }
 
-    /** Envia el video al televisor. */
-    private fun cast(activity: Activity, device: UpnpDevice, video: VideoFiles.Video) {
+    /** Envia un archivo descargado (servidor HTTP propio). */
+    private fun castFile(activity: Activity, device: UpnpDevice, video: VideoFiles.Video) {
         val context = appContext ?: activity
         val progress = AlertDialog.Builder(activity)
-            .setMessage("Transmitiendo a ${device.friendlyName}...")
+            .setMessage("Transmitiendo ${video.name}...")
             .setCancelable(false)
             .create()
         progress.show()
@@ -514,7 +567,7 @@ object DlnaUi {
                         val subtitles = video.subtitles?.let { server.url("/subs.srt") }
                         val ok = AvTransportClient.setUri(device, media, video.name, subtitles) &&
                             AvTransportClient.play(device)
-                        if (ok) "Enviado a ${device.friendlyName}" else "El televisor no acepto la orden"
+                        if (ok) "Enviado: ${video.name}" else "El televisor no acepto la orden"
                     }
                 }
             }
@@ -524,10 +577,8 @@ object DlnaUi {
     }
 
     /**
-     * Pide los permisos de lectura de archivos si hacen falta.
-     *
-     * Los permisos de red (INTERNET, ACCESS_WIFI_STATE...) son normales y no
-     * hay que pedirlos en tiempo de ejecucion; los de almacenamiento si.
+     * Pide los permisos de lectura de archivos si hacen falta (solo para la
+     * opcion de enviar una descarga).
      */
     private fun ensurePermission(activity: Activity, onGranted: () -> Unit) {
         val permissions = requiredPermissions()
@@ -541,7 +592,6 @@ object DlnaUi {
             return
         }
         activity.requestPermissions(missing.toTypedArray(), REQUEST_CODE)
-        // Cuando el usuario acepta, se sigue cuando el permiso ya esta.
         handler.postDelayed({
             val granted = missing.all { isGranted(activity, it) }
             if (granted) onGranted() else {
