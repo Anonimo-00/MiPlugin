@@ -145,38 +145,76 @@ object DlnaUi {
             val root = activity.window?.decorView?.findViewById<ViewGroup>(android.R.id.content)
                 ?: return
             if (root.findViewWithTag<View>(BUTTON_TAG) != null) return
-            val playerView = findPlayerFragmentView(activity) ?: return
-            val sibling = findById(playerView, activity, "playerSourcesBtt")
-                ?: findById(playerView, activity, "playerLock")
-                ?: findById(playerView, activity, "playerSkipEpisode")
-            val container = findControlsContainer(playerView, activity)
-                ?: (playerView as? ViewGroup)
+            // Solo si hay un reproductor en pantalla.
+            val playerView = findPlayerView(root) ?: return
+            val sibling = findControlButton(root, activity)
+            val container = (sibling?.parent as? ViewGroup)
+                ?: findScrollRow(root, activity)
+                ?: (playerView.parent as? ViewGroup)
                 ?: return
             val button = buildButton(activity, sibling)
-            container.addView(button, buttonParams(sibling, activity))
-            Log.d(TAG, "Boton de DLNA anadido al reproductor")
+            // Se mete al principio de la fila: la fila esta dentro de un
+            // HorizontalScrollView y al final queda fuera de la pantalla.
+            container.addView(button, 0, buttonParams(sibling, activity))
+            Log.d(TAG, "Boton de DLNA anadido al reproductor (${container.javaClass.name})")
         }.onFailure {
             Log.w(TAG, "No se pudo anadir el boton de DLNA: ${it.message}")
         }
     }
 
-    /** Contenedor donde viven los botones del reproductor. */
-    private fun findControlsContainer(view: View, activity: Activity): ViewGroup? {
-        // Lo normal: ponerlo junto a los botones que ya existen.
-        for (name in listOf("playerSourcesBtt", "playerLock", "playerSkipEpisode", "playerSpeedBtt")) {
-            val sibling = findById(view, activity, name) ?: continue
-            val parent = sibling.parent as? ViewGroup
-            if (parent != null) return parent
+    /** El PlayerView de media3 (o el de CS3) que esta en pantalla. */
+    private fun findPlayerView(root: ViewGroup): View? {
+        val queue = ArrayDeque<View>()
+        queue.add(root)
+        var fallback: View? = null
+        while (queue.isNotEmpty()) {
+            val view = queue.removeFirst()
+            val name = view.javaClass.name
+            if (name == "androidx.media3.ui.PlayerView") return view
+            if (name.endsWith("PlayerView") && fallback == null) fallback = view
+            if (view is ViewGroup) {
+                for (index in 0 until view.childCount) queue.add(view.getChildAt(index))
+            }
         }
-        // Respaldo: la barra horizontal de controles.
-        val scroll = findById(view, activity, "playerControlsScroll")
-        if (scroll is ViewGroup && scroll.childCount > 0) {
+        return fallback
+    }
+
+    /** Boton de referencia de la fila de controles (Fuente, Bloquear...). */
+    private fun findControlButton(root: View, activity: Activity): View? {
+        for (name in listOf("playerSourcesBtt", "playerLock", "playerSkipEpisode", "playerSpeedBtt")) {
+            val view = findById(root, activity, name)
+            if (view != null) return view
+        }
+        // Respaldo: se busca por el texto de los botones (depende del idioma).
+        return findViewWithText(root, listOf("fuente", "source", "bloquear", "lock", "redimensionar"))
+    }
+
+    /** Busca un texto exacto en el arbol de vistas. */
+    private fun findViewWithText(root: View, texts: List<String>): View? {
+        val queue = ArrayDeque<View>()
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            val view = queue.removeFirst()
+            if (view is TextView) {
+                val text = view.text?.toString()?.trim()?.lowercase().orEmpty()
+                if (text.isNotEmpty() && texts.any { it == text }) return view
+            }
+            if (view is ViewGroup) {
+                for (index in 0 until view.childCount) queue.add(view.getChildAt(index))
+            }
+        }
+        return null
+    }
+
+    /** Fila horizontal de controles (por id). */
+    private fun findScrollRow(root: View, activity: Activity): ViewGroup? {
+        val scroll = findById(root, activity, "playerControlsScroll") ?: return null
+        if (scroll !is ViewGroup) return null
+        if (scroll.childCount > 0) {
             val child = scroll.getChildAt(0)
             if (child is ViewGroup) return child
         }
-        val bottom = findById(view, activity, "bottomPlayerBar")
-        if (bottom is ViewGroup) return bottom
-        return null
+        return scroll
     }
 
     /** Parametros del boton, copiando los del boton hermano. */
@@ -215,27 +253,6 @@ object DlnaUi {
         }
         tag = BUTTON_TAG
         setOnClickListener { showDevicePicker(activity) }
-    }
-
-    /** Vista del fragment del reproductor (si esta en pantalla). */
-    private fun findPlayerFragmentView(activity: Activity): View? {
-        val manager = runCatching {
-            val method = activity.javaClass.methods.firstOrNull {
-                it.name == "getSupportFragmentManager" && it.parameterCount == 0
-            } ?: return null
-            method.invoke(activity)
-        }.getOrNull() ?: return null
-        val fragment = collectFragments(manager).firstOrNull { fragment ->
-            val name = fragment.javaClass.name
-            name.contains("ui.player") && !name.contains("downloaded")
-        } ?: return null
-        val view = runCatching {
-            val method = fragment.javaClass.methods.firstOrNull {
-                it.name == "getView" && it.parameterCount == 0
-            } ?: return null
-            method.invoke(fragment) as? View
-        }.getOrNull() ?: return null
-        return if (view.isShown) view else null
     }
 
     /** Todos los fragments (incluidos los de los NavHostFragment). */

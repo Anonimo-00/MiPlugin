@@ -123,14 +123,17 @@ object PlayerBridge {
     private fun findPlayerView(root: ViewGroup): View? {
         val queue = ArrayDeque<View>()
         queue.add(root)
+        var fallback: View? = null
         while (queue.isNotEmpty()) {
             val view = queue.removeFirst()
-            if (view.javaClass.name == "androidx.media3.ui.PlayerView") return view
+            val name = view.javaClass.name
+            if (name == "androidx.media3.ui.PlayerView") return view
+            if (name.endsWith("PlayerView") && fallback == null) fallback = view
             if (view is ViewGroup) {
                 for (index in 0 until view.childCount) queue.add(view.getChildAt(index))
             }
         }
-        return null
+        return fallback
     }
 
     /** Fragment del reproductor (si esta en pantalla). */
