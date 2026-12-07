@@ -10,10 +10,11 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -21,10 +22,12 @@ import android.widget.Toast
 import com.anonimo00.dlnacaster.http.LocalHttpServer
 import com.anonimo00.dlnacaster.media.VideoFiles
 import com.anonimo00.dlnacaster.net.NetworkUtils
+import com.anonimo00.dlnacaster.net.SubnetScanner
 import com.anonimo00.dlnacaster.soap.AvTransportClient
 import com.anonimo00.dlnacaster.ssdp.SsdpDiscovery
 import com.anonimo00.dlnacaster.upnp.UpnpDescriptor
 import com.anonimo00.dlnacaster.upnp.UpnpDevice
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -33,9 +36,15 @@ import kotlinx.coroutines.withContext
 /**
  * Integracion con la interfaz de CloudStream.
  *
- * El boton se inyecta en la pantalla de descargas: se busca el texto
- * "Descargas" (el titulo de la seccion) y se pone el boton justo debajo.
- * Si no se encuentra, se anade como boton flotante en la pantalla.
+ * El boton se inyecta en la pantalla de descargas. Para no colarse en otras
+ * pantallas (por ejemplo en el reproductor, que tambien tiene un boton de
+ * "Descargar") se busca el fragmento de descargas de CloudStream
+ * (`com.lagradost.cloudstream3.ui.download.DownloadFragment`) en lugar de
+ * fiarse del nombre de la activity o de cualquier texto que contenga
+ * "descarga".
+ *
+ * El boton es pequeno, con los colores del tema y en la misma fila que el
+ * titulo "Descargas", para que no tape la lista ni el reproductor.
  */
 object DlnaUi {
 
@@ -52,49 +61,129 @@ object DlnaUi {
 
     private val handler = Handler(Looper.getMainLooper())
 
+    /** Pantalla donde esta puesto el boton (para quitarlo al salir). */
+    private var buttonHost: WeakReference<View>? = null
+
     /**
-     * Comprueba si [activity] es la pantalla de descargas y, si lo es, anade
-     * el boton de transmision.
+     * Comprueba si [activity] muestra la pantalla de descargas y, si lo es,
+     * anade el boton de transmision.
      */
     fun install(activity: Activity) {
         runCatching {
             val root = activity.window?.decorView?.findViewById<ViewGroup>(android.R.id.content)
                 ?: return
-            if (root.findViewWithTag<View>(BUTTON_TAG) != null) return
-            if (!isDownloadsScreen(activity, root)) return
-            val button = buildButton(activity)
-            val anchor = findDownloadsTitle(root)
-            val parent = anchor?.parent as? ViewGroup
-            if (parent is LinearLayout && anchor != null) {
-                val index = parent.indexOfChild(anchor) + 1
-                parent.addView(button, index, linearParams())
-            } else {
-                root.addView(button, floatingParams())
+            // Si el boton esta en otra pantalla, se quita de alli.
+            val host = buttonHost?.get()
+            if (host != null && host.isAttachedToWindow && !isDescendant(root, host)) {
+                (host.parent as? ViewGroup)?.removeView(host)
+                buttonHost = null
             }
-            Log.d(TAG, "Boton de DLNA anadido a ${activity.javaClass.simpleName}")
+            if (root.findViewWithTag<View>(BUTTON_TAG) != null) return
+
+            // La pantalla de descargas se monta despues, asi que se reintenta
+            // unas cuantas veces.
+            for (delay in longArrayOf(0L, 300L, 900L, 1_800L)) {
+                handler.postDelayed({ placeButton(activity) }, delay)
+            }
         }.onFailure {
             Log.w(TAG, "No se pudo anadir el boton de DLNA: ${it.message}")
         }
     }
 
-    /** true si la pantalla parece la de descargas. */
-    private fun isDownloadsScreen(activity: Activity, root: ViewGroup): Boolean {
-        val className = activity.javaClass.name
-        if (className.contains("download", ignoreCase = true)) return true
-        val title = activity.title?.toString().orEmpty()
-        if (title.contains("descarga", ignoreCase = true)) return true
-        return findDownloadsTitle(root) != null
+    /** Busca la pantalla de descargas y coloca el boton. */
+    private fun placeButton(activity: Activity) {
+        runCatching {
+            if (activity.isFinishing) return
+            val root = activity.window?.decorView?.findViewById<ViewGroup>(android.R.id.content)
+                ?: return
+            if (root.findViewWithTag<View>(BUTTON_TAG) != null) return
+            val downloadsView = findDownloadsView(activity) ?: return
+            val button = buildButton(activity)
+            val title = findDownloadsTitle(downloadsView)
+            val titleParent = title?.parent as? ViewGroup
+            val placed = if (titleParent is LinearLayout &&
+                titleParent.orientation == LinearLayout.HORIZONTAL
+            ) {
+                titleParent.addView(
+                    button,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { marginStart = dp(activity, 10) },
+                )
+                true
+            } else {
+                val container = downloadsView as? ViewGroup ?: return
+                addToTop(container, button, activity)
+                true
+            }
+            if (placed) {
+                buttonHost = WeakReference(button)
+                Log.d(TAG, "Boton de DLNA anadido a ${activity.javaClass.simpleName}")
+            }
+        }.onFailure {
+            Log.w(TAG, "No se pudo colocar el boton de DLNA: ${it.message}")
+        }
     }
 
-    /** Busca el texto "Descargas" de la seccion. */
-    private fun findDownloadsTitle(root: ViewGroup): View? {
+    /** true si [child] esta dentro de [parent]. */
+    private fun isDescendant(parent: ViewGroup, child: View): Boolean {
+        var current: View? = child
+        while (current != null) {
+            if (current === parent) return true
+            current = current.parent as? View
+        }
+        return false
+    }
+
+    /**
+     * Devuelve la vista del fragmento de descargas de CloudStream (null si
+     * no estamos en esa pantalla).
+     *
+     * Se usa reflexion para no depender de androidx en el plugin.
+     */
+    private fun findDownloadsView(activity: Activity): View? {
+        val manager = runCatching {
+            val method = activity.javaClass.methods.firstOrNull {
+                it.name == "getSupportFragmentManager" && it.parameterCount == 0
+            } ?: return null
+            method.invoke(activity)
+        }.getOrNull() ?: return null
+        val fragments: List<*> = runCatching {
+            val method = manager.javaClass.methods.firstOrNull {
+                it.name == "getFragments" && it.parameterCount == 0
+            } ?: return null
+            method.invoke(manager) as? List<*>
+        }.getOrNull() ?: emptyList<Any?>()
+        val fragment = fragments.firstOrNull { fragment ->
+            val name = fragment?.javaClass?.name ?: ""
+            name.contains("ui.download") || name.contains("DownloadFragment")
+        } ?: return null
+        val view = runCatching {
+            val method = fragment.javaClass.methods.firstOrNull {
+                it.name == "getView" && it.parameterCount == 0
+            } ?: return null
+            method.invoke(fragment) as? View
+        }.getOrNull() ?: return null
+        // El fragmento puede estar recreandose: si no tiene hijos visibles,
+        // se descarta.
+        return view
+    }
+
+    /** Busca el texto "Descargas" dentro de la vista de descargas. */
+    private fun findDownloadsTitle(root: View): View? {
         val queue = ArrayDeque<View>()
         queue.add(root)
         while (queue.isNotEmpty()) {
             val view = queue.removeFirst()
             if (view is TextView) {
-                val text = view.text?.toString().orEmpty()
-                if (text.contains("descarga", ignoreCase = true)) return view
+                val text = view.text?.toString()?.trim().orEmpty()
+                if (text.equals("Descargas", ignoreCase = true) ||
+                    text.equals("Downloads", ignoreCase = true) ||
+                    text.matches(Regex("(?i)^descargas?\\s*\\(\\d+\\)$"))
+                ) {
+                    return view
+                }
             }
             if (view is ViewGroup) {
                 for (index in 0 until view.childCount) queue.add(view.getChildAt(index))
@@ -103,34 +192,78 @@ object DlnaUi {
         return null
     }
 
-    /** Crea el boton. */
-    private fun buildButton(activity: Activity): Button = Button(activity).apply {
-        text = "Transmitir por DLNA"
-        textSize = 13f
-        isAllCaps = false
-        setTextColor(Color.WHITE)
+    /** Crea el boton (pequeno, con los colores del tema). */
+    private fun buildButton(activity: Activity): TextView = TextView(activity).apply {
+        text = "DLNA"
+        textSize = 12f
+        gravity = Gravity.CENTER
+        includeFontPadding = false
+        val accent = themeColor(activity)
+        setTextColor(accent)
         background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = 24f
-            setColor(0xCC1565C0.toInt())
+            cornerRadius = dp(activity, 18).toFloat()
+            setColor(accent and 0x33FFFFFF)
+            setStroke(dp(activity, 1), accent and 0x99FFFFFF.toInt())
         }
-        setPadding(28, 16, 28, 16)
+        val padH = dp(activity, 14)
+        val padV = dp(activity, 7)
+        setPadding(padH, padV, padH, padV)
         tag = BUTTON_TAG
         setOnClickListener { showDevicePicker(activity) }
     }
 
-    private fun linearParams(): LinearLayout.LayoutParams = LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT,
-        ViewGroup.LayoutParams.WRAP_CONTENT,
-    )
-
-    private fun floatingParams(): FrameLayout.LayoutParams = FrameLayout.LayoutParams(
-        ViewGroup.LayoutParams.WRAP_CONTENT,
-        ViewGroup.LayoutParams.WRAP_CONTENT,
-        Gravity.BOTTOM or Gravity.END,
-    ).apply {
-        setMargins(32, 32, 32, 96)
+    /** Anade el boton al principio del contenedor (encima de la lista). */
+    private fun addToTop(container: ViewGroup, button: View, activity: Activity) {
+        when (container) {
+            is LinearLayout -> {
+                val params = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    gravity = Gravity.END
+                    topMargin = dp(activity, 8)
+                    marginEnd = dp(activity, 8)
+                }
+                container.addView(button, 0, params)
+            }
+            is FrameLayout -> {
+                val params = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.END,
+                ).apply {
+                    topMargin = dp(activity, 10)
+                    marginEnd = dp(activity, 12)
+                }
+                container.addView(button, params)
+            }
+            else -> {
+                val params = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                )
+                container.addView(button, 0, params)
+            }
+        }
     }
+
+    /** Color de acento del tema de la app. */
+    @Suppress("DEPRECATION")
+    private fun themeColor(activity: Activity): Int {
+        val value = TypedValue()
+        val resolved = activity.theme.resolveAttribute(android.R.attr.colorAccent, value, true)
+        val color = if (resolved && value.resourceId != 0) {
+            runCatching { activity.resources.getColor(value.resourceId) }.getOrDefault(0xFF2196F3.toInt())
+        } else if (resolved) {
+            value.data
+        } else {
+            0xFF2196F3.toInt()
+        }
+        return if (color == 0) 0xFF2196F3.toInt() else color
+    }
+
+    private fun dp(context: Context, value: Int): Int = (value * context.resources.displayMetrics.density).toInt()
 
     /**
      * Muestra la lista de televisores encontrados y, al elegir uno, los
@@ -145,26 +278,110 @@ object DlnaUi {
         progress.show()
 
         CoroutineScope(Dispatchers.Main).launch {
-            val devices = withContext(Dispatchers.IO) {
-                val lock = NetworkUtils.MulticastLock(context)
-                val responses = SsdpDiscovery.discover(timeoutMs = 6_000, lock = lock)
-                responses.mapNotNull { response ->
+            val info = withContext(Dispatchers.IO) {
+                val discovery = SsdpDiscovery.discover(context, timeoutMs = 8_000)
+                var devices = discovery.responses.mapNotNull { response ->
                     UpnpDescriptor.fetch(response.location, response.address)
                 }.distinctBy { it.udn.ifBlank { it.location } }
+                // Si el SSDP no devuelve nada, se barre la subred local: hay
+                // routers que filtran el multicast y el TV sigue contestando
+                // por HTTP.
+                val scanned = devices.isEmpty()
+                if (scanned) {
+                    devices = SubnetScanner.scan(context).distinctBy { it.udn.ifBlank { it.location } }
+                }
+                ScanInfo(devices, discovery.packets, discovery.targets, scanned)
             }
             progress.dismiss()
-            if (devices.isEmpty()) {
-                AlertDialog.Builder(activity)
-                    .setTitle("No se ha encontrado ningun televisor")
-                    .setMessage(
-                        "Comprueba que el telefono y el televisor estan en la misma red Wi-Fi " +
-                            "y que el televisor tenga activada la funciones DLNA.",
-                    )
-                    .setPositiveButton("Cerrar", null)
-                    .show()
+            if (info.devices.isEmpty()) {
+                showNotFound(activity, info)
                 return@launch
             }
-            showDeviceList(activity, devices)
+            showDeviceList(activity, info.devices)
+        }
+    }
+
+    /** Datos del escaneo (para el dialogo de diagnostico). */
+    private data class ScanInfo(
+        val devices: List<UpnpDevice>,
+        val packets: Int,
+        val targets: List<String>,
+        val subnetScanned: Boolean,
+    )
+
+    /** Dialogo cuando no se ha encontrado ningun televisor. */
+    private fun showNotFound(activity: Activity, info: ScanInfo) {
+        val wifi = NetworkUtils.isWifiConnected(appContext ?: activity)
+        val ip = NetworkUtils.localIpAddress(appContext ?: activity)
+        val message = buildString {
+            append("No se ha encontrado ningun televisor.\n\n")
+            append("Paquetes SSDP recibidos: ${info.packets}\n")
+            if (!info.targets.isEmpty()) append("Buscado en: ${info.targets.joinToString(", ")}\n")
+            if (info.subnetScanned) append("Subred local revisada: sin descriptores\n")
+            append("Wi-Fi del movil: ${if (wifi) "conectado" else "NO conectado"}\n")
+            if (ip != null) append("IP del movil: $ip\n")
+            append("\nSi el televisor esta encendido, prueba a buscar otra vez o a")
+            append("introducir su IP a mano.")
+        }
+        AlertDialog.Builder(activity)
+            .setTitle("No se ha encontrado ningun televisor")
+            .setMessage(message)
+            .setPositiveButton("Buscar otra vez") { _, _ -> showDevicePicker(activity) }
+            .setNeutralButton("Introducir IP") { _, _ -> askForIp(activity) }
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
+    /** Pide la IP del televisor y lo busca directamente. */
+    private fun askForIp(activity: Activity) {
+        val input = EditText(activity).apply {
+            hint = "192.168.1.50"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+            setPadding(
+                (20 * activity.resources.displayMetrics.density).toInt(),
+                (12 * activity.resources.displayMetrics.density).toInt(),
+                (20 * activity.resources.displayMetrics.density).toInt(),
+                (12 * activity.resources.displayMetrics.density).toInt(),
+            )
+        }
+        AlertDialog.Builder(activity)
+            .setTitle("IP del televisor")
+            .setMessage("Escribe la IP que aparece en el menu de red del televisor.")
+            .setView(input)
+            .setPositiveButton("Buscar") { _, _ ->
+                val ip = input.text?.toString()?.trim().orEmpty()
+                if (ip.isEmpty()) return@setPositiveButton
+                searchByIp(activity, ip)
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    /** Busca un televisor por IP (SSDP directo y descriptor por HTTP). */
+    private fun searchByIp(activity: Activity, ip: String) {
+        val context = appContext ?: activity
+        val progress = AlertDialog.Builder(activity)
+            .setMessage("Buscando en $ip...")
+            .setCancelable(false)
+            .create()
+        progress.show()
+        CoroutineScope(Dispatchers.Main).launch {
+            val device = withContext(Dispatchers.IO) {
+                val response = SsdpDiscovery.queryHost(ip)
+                val device = response?.let { UpnpDescriptor.fetch(it.location, ip) }
+                    ?: UpnpDescriptor.fetchFromIp(ip)
+                device
+            }
+            progress.dismiss()
+            if (device == null) {
+                Toast.makeText(
+                    activity,
+                    "No se ha podido conectar con el televisor $ip",
+                    Toast.LENGTH_LONG,
+                ).show()
+                return@launch
+            }
+            showFilePicker(activity, device)
         }
     }
 
@@ -212,7 +429,7 @@ object DlnaUi {
     private fun cast(activity: Activity, device: UpnpDevice, video: VideoFiles.Video) {
         val context = appContext ?: activity
         val progress = AlertDialog.Builder(activity)
-            .setMessage("Transmitiendo a ${device.friendlyName}…")
+            .setMessage("Transmitiendo a ${device.friendlyName}...")
             .setCancelable(false)
             .create()
         progress.show()
@@ -284,5 +501,6 @@ object DlnaUi {
         Build.VERSION.SDK_INT >= 23 -> arrayOf("android.permission.READ_EXTERNAL_STORAGE")
         else -> emptyArray()
     }
+
     private const val REQUEST_CODE = 4711
 }

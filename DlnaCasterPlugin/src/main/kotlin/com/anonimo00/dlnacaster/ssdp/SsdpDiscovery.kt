@@ -1,19 +1,31 @@
 package com.anonimo00.dlnacaster.ssdp
 
+import android.content.Context
 import android.util.Log
 import com.anonimo00.dlnacaster.net.NetworkUtils
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
 
 /**
  * Descubrimiento de dispositivos DLNA/UPnP por SSDP.
  *
- * Se manda un M-SEARCH al grupo multicast 239.255.255.250:1900 y se leen las
- * respuestas (son HTTP dentro de un datagrama UDP). De cada respuesta solo
- * interesa la cabecera `LOCATION`, que es la url del descriptor XML del
- * dispositivo.
+ * Se manda un M-SEARCH y se leen las respuestas (son HTTP dentro de un
+ * datagrama UDP). De cada respuesta solo interesa la cabecera `LOCATION`,
+ * que es la url del descriptor XML del dispositivo.
+ *
+ * Para que funcione en la practica se prueban varias vias a la vez:
+ *
+ *  - multicast a `239.255.255.250:1900` (lo normal),
+ *  - broadcast global `255.255.255.255:1900` y broadcast de la subred
+ *    (`192.168.x.255:1900`), porque algunos routers filtran el multicast,
+ *  - un socket adicional en el puerto 1900, que es donde algunos
+ *    televisores mandan sus avisos `NOTIFY`.
+ *
+ * Ademas se aceptan los avisos `NOTIFY` (que empiezan por
+ * `NOTIFY * HTTP/1.1`) y no solo las respuestas `200 OK` del M-SEARCH.
  */
 object SsdpDiscovery {
 
@@ -32,85 +44,170 @@ object SsdpDiscovery {
         val address: String,
         /** Servidor UPnP que ha contestado. */
         val server: String,
+        /** Tipo de dispositivo anunciado (ST). */
+        val searchTarget: String,
+        /** true si el paquete era un aviso NOTIFY y no una respuesta. */
+        val notify: Boolean,
+    )
+
+    /** Resultado de la busqueda (con datos para diagnostico). */
+    data class Result(
+        val responses: List<Response>,
+        /** Numero de datagramas recibidos (con o sin LOCATION). */
+        val packets: Int,
+        /** Destinos a los que se ha enviado el M-SEARCH. */
+        val targets: List<String>,
     )
 
     /**
      * Busca los dispositivos DLNA de la red.
      *
      * @param timeoutMs tiempo que se espera a reunir las respuestas.
-     * @param lock bloqueo de multicast (hay que acquiredlo antes de enviar).
      */
-    fun discover(timeoutMs: Long = 5_000, lock: NetworkUtils.MulticastLock? = null): List<Response> {
+    fun discover(context: Context? = null, timeoutMs: Long = 8_000): Result {
+        val lock = context?.let { NetworkUtils.MulticastLock(it) }
         lock?.acquire()
         val found = LinkedHashMap<String, Response>()
-        var socket: DatagramSocket? = null
+        var packets = 0
+        val sockets = mutableListOf<DatagramSocket>()
+        val targets = mutableListOf<InetAddress>()
         try {
-            socket = DatagramSocket(null).apply {
-                reuseAddress = true
-                bind(InetSocketAddress(0))
-                broadcast = true
-                soTimeout = 800
+            targets += NetworkUtils.SSDP_ADDRESS
+            runCatching { targets += InetAddress.getByName("255.255.255.255") }
+            NetworkUtils.broadcastAddress(context)?.let { address ->
+                runCatching { targets += InetAddress.getByName(address) }
             }
-            // Se pregunta por los reproductores y, ademas, por cualquier
-            // dispositivo: hay televisores que no anuncian el MediaRenderer
-            // pero que si tienen el servicio de reproduccion.
-            for (searchTarget in listOf(MEDIA_RENDERER, "ssdp:all")) {
-                sendSearch(socket, searchTarget)
-            }
+            // Socket principal (respuestas al puerto que elija el sistema) y
+            // otro en el 1900 (avisos NOTIFY y respuestas a ese puerto).
+            openSocket(0)?.let { sockets += it }
+            openSocket(NetworkUtils.SSDP_PORT)?.let { sockets += it }
+
             val deadline = System.currentTimeMillis() + timeoutMs
-            val buffer = ByteArray(8_192)
+            var nextSearch = 0L
             while (System.currentTimeMillis() < deadline) {
+                val now = System.currentTimeMillis()
+                if (now >= nextSearch) {
+                    nextSearch = now + 1_500
+                    for (socket in sockets) {
+                        for (target in targets) sendSearch(socket, target)
+                    }
+                }
+                for (socket in sockets) {
+                    val buffer = ByteArray(16_384)
+                    val packet = DatagramPacket(buffer, buffer.size)
+                    try {
+                        socket.receive(packet)
+                    } catch (e: SocketTimeoutException) {
+                        continue
+                    } catch (e: Exception) {
+                        break
+                    }
+                    packets++
+                    val text = String(packet.data, 0, packet.length, Charsets.UTF_8)
+                    val response = parse(text, packet.address?.hostAddress ?: "") ?: continue
+                    found[response.location] = response
+                    Log.d(TAG, "SSDP ${if (response.notify) "NOTIFY" else "200"} de ${response.address}: ${response.location}")
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "No se pudo hacer la busqueda SSDP: ${e.message}")
+        } finally {
+            runCatching { sockets.forEach { it.close() } }
+            lock?.close()
+        }
+        Log.d(TAG, "SSDP: ${found.size} dispositivos, $packets paquetes recibidos")
+        return Result(
+            responses = found.values.toList(),
+            packets = packets,
+            targets = targets.map { it.hostAddress },
+        )
+    }
+
+    /**
+     * Pregunta directamente a una IP (para cuando el multicast esta
+     * bloqueado y el usuario conoce la direccion del televisor).
+     */
+    fun queryHost(ip: String, timeoutMs: Long = 3_000): Response? {
+        val lock: NetworkUtils.MulticastLock? = null
+        val socket = openSocket(0) ?: return null
+        val found = mutableListOf<Response>()
+        try {
+            val address = InetAddress.getByName(ip)
+            val deadline = System.currentTimeMillis() + timeoutMs
+            var nextSearch = 0L
+            while (System.currentTimeMillis() < deadline) {
+                val now = System.currentTimeMillis()
+                if (now >= nextSearch) {
+                    nextSearch = now + 1_000
+                    sendSearch(socket, address, unicast = true)
+                }
+                val buffer = ByteArray(16_384)
                 val packet = DatagramPacket(buffer, buffer.size)
                 try {
                     socket.receive(packet)
                 } catch (e: SocketTimeoutException) {
                     continue
                 } catch (e: Exception) {
-                    Log.w(TAG, "Error leyendo la respuesta SSDP: ${e.message}")
                     break
                 }
                 val text = String(packet.data, 0, packet.length, Charsets.UTF_8)
-                val response = parse(text, packet.address?.hostAddress ?: "") ?: continue
-                found[response.location] = response
+                val response = parse(text, packet.address?.hostAddress ?: ip) ?: continue
+                found += response
+                Log.d(TAG, "SSDP directo de $ip: ${response.location}")
+                break
             }
         } catch (e: Exception) {
-            Log.w(TAG, "No se pudo hacer la busqueda SSDP: ${e.message}")
+            Log.w(TAG, "Fallo la consulta directa a $ip: ${e.message}")
         } finally {
-            runCatching { socket?.close() }
+            runCatching { socket.close() }
             lock?.close()
         }
-        Log.d(TAG, "Dispositivos SSDP encontrados: ${found.size}")
-        return found.values.toList()
+        return found.firstOrNull()
     }
 
     /** Envia el M-SEARCH. */
-    private fun sendSearch(socket: DatagramSocket, searchTarget: String) {
+    private fun sendSearch(socket: DatagramSocket, target: InetAddress, unicast: Boolean = false) {
         val request = buildString {
             append("M-SEARCH * HTTP/1.1\r\n")
             append("HOST: ${NetworkUtils.SSDP_ADDRESS.hostAddress}:${NetworkUtils.SSDP_PORT}\r\n")
             append("MAN: \"ssdp:discover\"\r\n")
-            append("MX: 3\r\n")
-            append("ST: $searchTarget\r\n")
+            append("MX: 2\r\n")
+            append("ST: $MEDIA_RENDERER\r\n")
             append("USER-AGENT: Android/UPnP/1.0 CloudStream/1.0\r\n")
+            if (unicast) append("X-CLOUDSTREAM-TARGET: ${target.hostAddress}\r\n")
             append("\r\n")
         }
         val bytes = request.toByteArray(Charsets.UTF_8)
         runCatching {
-            socket.send(
-                DatagramPacket(
-                    bytes,
-                    bytes.size,
-                    NetworkUtils.SSDP_ADDRESS,
-                    NetworkUtils.SSDP_PORT,
-                ),
-            )
-        }.onFailure { Log.w(TAG, "No se pudo enviar el M-SEARCH: ${it.message}") }
+            socket.send(DatagramPacket(bytes, bytes.size, target, NetworkUtils.SSDP_PORT))
+        }.onFailure { Log.w(TAG, "No se pudo enviar el M-SEARCH a ${target.hostAddress}: ${it.message}") }
     }
 
-    /** Lee las cabeceras de la respuesta y devuelve la cabecera LOCATION. */
+    /** Abre un socket UDP (best effort). */
+    private fun openSocket(port: Int): DatagramSocket? = runCatching {
+        DatagramSocket(null).apply {
+            reuseAddress = true
+            bind(InetSocketAddress(port))
+            broadcast = true
+            soTimeout = 250
+        }
+    }.onFailure {
+        if (port != 0) Log.w(TAG, "No se pudo abrir el socket en el puerto $port: ${it.message}")
+    }.getOrNull()
+
+    /**
+     * Lee las cabeceras del paquete.
+     *
+     * Valen tanto las respuestas (`HTTP/1.1 200 OK`) como los avisos
+     * periodicos (`NOTIFY * HTTP/1.1`).
+     */
     private fun parse(text: String, address: String): Response? {
         val lines = text.split("\r\n", "\n")
-        if (lines.isEmpty() || !lines[0].contains("200", ignoreCase = true)) return null
+        if (lines.isEmpty()) return null
+        val first = lines[0].trim().uppercase()
+        val isNotify = first.startsWith("NOTIFY")
+        val isOk = first.contains("200")
+        if (!isNotify && !isOk) return null
         val headers = HashMap<String, String>()
         for (line in lines.drop(1)) {
             if (line.isBlank()) break
@@ -124,6 +221,8 @@ object SsdpDiscovery {
             usn = headers["USN"].orEmpty(),
             address = address,
             server = headers["SERVER"].orEmpty(),
+            searchTarget = headers["ST"].orEmpty(),
+            notify = isNotify,
         )
     }
 }
