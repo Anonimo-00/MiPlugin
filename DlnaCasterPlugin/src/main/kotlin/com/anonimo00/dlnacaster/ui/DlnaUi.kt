@@ -4,7 +4,6 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
@@ -15,7 +14,6 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
-import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -36,15 +34,15 @@ import kotlinx.coroutines.withContext
 /**
  * Integracion con la interfaz de CloudStream.
  *
- * El boton se inyecta en la pantalla de descargas. Para no colarse en otras
- * pantallas (por ejemplo en el reproductor, que tambien tiene un boton de
- * "Descargar") se busca el fragmento de descargas de CloudStream
- * (`com.lagradost.cloudstream3.ui.download.DownloadFragment`) en lugar de
- * fiarse del nombre de la activity o de cualquier texto que contenga
- * "descarga".
+ * El boton va en la pantalla de descargas. Esa pantalla es el fragment
+ * `com.lagradost.cloudstream3.ui.download.DownloadFragment`, que cuelga del
+ * `NavHostFragment` de `MainActivity`, asi que se buscan los fragments de
+ * forma **recursiva** (los fragments de un NavHostFragment viven en su
+ * `childFragmentManager`, no en el de la activity).
  *
- * El boton es pequeno, con los colores del tema y en la misma fila que el
- * titulo "Descargas", para que no tape la lista ni el reproductor.
+ * El boton se coloca en la barra superior de esa pantalla (`downloadAppbar`),
+ * con el color de acento del tema y en formato de pastilla pequena, para
+ * que no tape la lista ni aparezca en el reproductor.
  */
 object DlnaUi {
 
@@ -61,135 +59,240 @@ object DlnaUi {
 
     private val handler = Handler(Looper.getMainLooper())
 
-    /** Pantalla donde esta puesto el boton (para quitarlo al salir). */
-    private var buttonHost: WeakReference<View>? = null
+    /** Pantalla que se esta vigilando (referencia debil para no filtrarla). */
+    private var watched: WeakReference<Activity>? = null
+
+    /** true si el sondeo del boton esta activo. */
+    private var polling = false
 
     /**
-     * Comprueba si [activity] muestra la pantalla de descargas y, si lo es,
-     * anade el boton de transmision.
+     * Se llama al volver a primer plano: coloca el boton si procede y keeps
+     * vigilando la pantalla (al cambiar de pestana el fragment se recrea y
+     * hay que volver a colocar el boton).
      */
-    fun install(activity: Activity) {
+    fun onResume(activity: Activity) {
+        watched = WeakReference(activity)
+        placeButton(activity)
+        startPolling()
+    }
+
+    /** Se llama al pausar la activity: se deja de sondear. */
+    fun onPause(activity: Activity) {
+        if (watched?.get() === activity) {
+            polling = false
+        }
+    }
+
+    /** Sondeo: coloca el boton cada segundo mientras la pantalla esta viva. */
+    private fun startPolling() {
+        if (polling) return
+        polling = true
+        handler.post(pollRunnable)
+    }
+
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            val activity = watched?.get()
+            if (activity == null || activity.isFinishing ||
+                (Build.VERSION.SDK_INT >= 17 && activity.isDestroyed)
+            ) {
+                polling = false
+                return
+            }
+            placeButton(activity)
+            handler.postDelayed(this, 1_000)
+        }
+    }
+
+    /** Busca la pantalla de descargas y coloca el boton (si no esta ya). */
+    private fun placeButton(activity: Activity) {
         runCatching {
             val root = activity.window?.decorView?.findViewById<ViewGroup>(android.R.id.content)
                 ?: return
-            // Si el boton esta en otra pantalla, se quita de alli.
-            val host = buttonHost?.get()
-            if (host != null && host.isAttachedToWindow && !isDescendant(root, host)) {
-                (host.parent as? ViewGroup)?.removeView(host)
-                buttonHost = null
-            }
             if (root.findViewWithTag<View>(BUTTON_TAG) != null) return
-
-            // La pantalla de descargas se monta despues, asi que se reintenta
-            // unas cuantas veces.
-            for (delay in longArrayOf(0L, 300L, 900L, 1_800L)) {
-                handler.postDelayed({ placeButton(activity) }, delay)
-            }
+            val container = findDownloadsContainer(activity, root) ?: return
+            val button = buildButton(activity)
+            container.addView(button, buttonParams(container, activity))
+            Log.d(TAG, "Boton de DLNA anadido a ${activity.javaClass.simpleName}")
         }.onFailure {
             Log.w(TAG, "No se pudo anadir el boton de DLNA: ${it.message}")
         }
     }
 
-    /** Busca la pantalla de descargas y coloca el boton. */
-    private fun placeButton(activity: Activity) {
-        runCatching {
-            if (activity.isFinishing) return
-            val root = activity.window?.decorView?.findViewById<ViewGroup>(android.R.id.content)
-                ?: return
-            if (root.findViewWithTag<View>(BUTTON_TAG) != null) return
-            val downloadsView = findDownloadsView(activity) ?: return
-            val button = buildButton(activity)
-            val title = findDownloadsTitle(downloadsView)
-            val titleParent = title?.parent as? ViewGroup
-            val placed = if (titleParent is LinearLayout &&
-                titleParent.orientation == LinearLayout.HORIZONTAL
-            ) {
-                titleParent.addView(
-                    button,
-                    LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ).apply { marginStart = dp(activity, 10) },
-                )
-                true
-            } else {
-                val container = downloadsView as? ViewGroup ?: return
-                addToTop(container, button, activity)
-                true
+    /** Parametros del boton segun el contenedor. */
+    private fun buttonParams(container: ViewGroup, activity: Activity): ViewGroup.LayoutParams {
+        val margin = dp(activity, 8)
+        return if (container is LinearLayout) {
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                marginStart = margin
+                topMargin = margin
+                bottomMargin = margin
             }
-            if (placed) {
-                buttonHost = WeakReference(button)
-                Log.d(TAG, "Boton de DLNA anadido a ${activity.javaClass.simpleName}")
+        } else {
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                (this as? ViewGroup.MarginLayoutParams)?.marginStart = margin
             }
-        }.onFailure {
-            Log.w(TAG, "No se pudo colocar el boton de DLNA: ${it.message}")
         }
-    }
-
-    /** true si [child] esta dentro de [parent]. */
-    private fun isDescendant(parent: ViewGroup, child: View): Boolean {
-        var current: View? = child
-        while (current != null) {
-            if (current === parent) return true
-            current = current.parent as? View
-        }
-        return false
     }
 
     /**
-     * Devuelve la vista del fragmento de descargas de CloudStream (null si
-     * no estamos en esa pantalla).
-     *
-     * Se usa reflexion para no depender de androidx en el plugin.
+     * Devuelve el contenedor donde va el boton:
+     *  - la barra superior del fragment de descargas, o
+     *  - el fragment entero, o
+     *  - (respaldo) el contenedor del NavHost si la pestana seleccionada es
+     *    la de descargas.
      */
-    private fun findDownloadsView(activity: Activity): View? {
+    private fun findDownloadsContainer(activity: Activity, root: ViewGroup): ViewGroup? {
+        val fragmentView = findDownloadsFragmentView(activity)
+        if (fragmentView != null) {
+            Log.d(TAG, "Fragment de descargas: ${fragmentView.javaClass.name}")
+            val appBar = findById(fragmentView, activity, "downloadAppbar")
+                ?: findById(fragmentView, activity, "downloadStorageAppbar")
+            if (appBar is ViewGroup) return appBar
+            // Respaldo: la primera barra horizontal de la pantalla (donde
+            // suele estar el titulo "Descargas").
+            findHorizontalBar(fragmentView)?.let { return it }
+            if (fragmentView is ViewGroup) return fragmentView
+        } else {
+            Log.d(TAG, "No hay fragment de descargas visible")
+        }
+        // Respaldo: si la pestana activa del menu inferior es la de
+        // descargas, se pone el boton junto al contenedor de navegacion.
+        if (isDownloadsTab(activity, root)) {
+            val navHost = findById(root, activity, "navHostFragment")
+            val parent = navHost?.parent as? ViewGroup
+            if (parent != null) return parent
+        }
+        return null
+    }
+
+    /** Barra horizontal de la pantalla (la que lleva el titulo). */
+    private fun findHorizontalBar(root: View): ViewGroup? {
+        val queue = ArrayDeque<View>()
+        queue.add(root)
+        var firstHorizontal: ViewGroup? = null
+        while (queue.isNotEmpty()) {
+            val view = queue.removeFirst()
+            if (view is LinearLayout && view.orientation == LinearLayout.HORIZONTAL) {
+                val hasTitle = (0 until view.childCount).any { index ->
+                    val child = view.getChildAt(index)
+                    child is TextView && child.text?.toString()
+                        ?.contains("descarg", ignoreCase = true) == true
+                }
+                if (hasTitle) return view
+                if (firstHorizontal == null) firstHorizontal = view
+            }
+            if (view is ViewGroup) {
+                for (index in 0 until view.childCount) queue.add(view.getChildAt(index))
+            }
+        }
+        return firstHorizontal
+    }
+
+    /**
+     * Vista del fragment de descargas (buscando tambien dentro de los
+     * childFragmentManager de los fragments).
+     */
+    private fun findDownloadsFragmentView(activity: Activity): View? {
         val manager = runCatching {
             val method = activity.javaClass.methods.firstOrNull {
                 it.name == "getSupportFragmentManager" && it.parameterCount == 0
             } ?: return null
             method.invoke(activity)
         }.getOrNull() ?: return null
-        val fragments: List<*> = runCatching {
-            val method = manager.javaClass.methods.firstOrNull {
-                it.name == "getFragments" && it.parameterCount == 0
-            } ?: return null
-            method.invoke(manager) as? List<*>
-        }.getOrNull() ?: emptyList<Any?>()
-        val fragment = fragments.firstOrNull { fragment ->
-            val name = fragment?.javaClass?.name ?: ""
-            name.contains("ui.download") || name.contains("DownloadFragment")
+        val fragments = collectFragments(manager)
+        val download = fragments.firstOrNull { fragment ->
+            val name = fragment.javaClass.name
+            name.contains("ui.download") && !name.contains("player")
         } ?: return null
         val view = runCatching {
-            val method = fragment.javaClass.methods.firstOrNull {
+            val method = download.javaClass.methods.firstOrNull {
                 it.name == "getView" && it.parameterCount == 0
             } ?: return null
-            method.invoke(fragment) as? View
+            method.invoke(download) as? View
         }.getOrNull() ?: return null
-        // El fragmento puede estar recreandose: si no tiene hijos visibles,
-        // se descarta.
-        return view
+        // Solo si esta visible: si no, el fragment no es el de la pantalla
+        // actual.
+        return if (view.isShown) view else null
     }
 
-    /** Busca el texto "Descargas" dentro de la vista de descargas. */
-    private fun findDownloadsTitle(root: View): View? {
+    /** Todos los fragments, incluidos los de los NavHostFragment. */
+    private fun collectFragments(manager: Any?): List<Any> {
+        if (manager == null) return emptyList()
+        val direct = runCatching {
+            val method = manager.javaClass.methods.firstOrNull {
+                it.name == "getFragments" && it.parameterCount == 0
+            } ?: return emptyList()
+            method.invoke(manager) as? List<*>
+        }.getOrNull().orEmpty()
+        val result = mutableListOf<Any>()
+        for (fragment in direct) {
+            if (fragment == null) continue
+            result += fragment
+            val child = runCatching {
+                val method = fragment.javaClass.methods.firstOrNull {
+                    it.name == "getChildFragmentManager" && it.parameterCount == 0
+                } ?: return@runCatching null
+                method.invoke(fragment)
+            }.getOrNull()
+            result.addAll(collectFragments(child))
+        }
+        return result
+    }
+
+    /** true si la pestana seleccionada del menu inferior es Descargas. */
+    private fun isDownloadsTab(activity: Activity, root: ViewGroup): Boolean {
+        val navigation = findNavigationView(root) ?: return false
+        val title = selectedTitle(navigation)
+        return title.contains("descarga", ignoreCase = true) ||
+            title.contains("download", ignoreCase = true)
+    }
+
+    /** Titulo del elemento seleccionado del menu. */
+    private fun selectedTitle(navigation: View): String {
+        val item = runCatching {
+            val method = navigation.javaClass.methods.firstOrNull {
+                it.name == "getSelectedItem" && it.parameterCount == 0
+            } ?: return ""
+            method.invoke(navigation)
+        }.getOrNull() ?: return ""
+        return runCatching {
+            val titleMethod = item.javaClass.methods.firstOrNull {
+                it.name == "getTitle" && it.parameterCount == 0
+            } ?: return ""
+            titleMethod.invoke(item)?.toString().orEmpty()
+        }.getOrDefault("")
+    }
+
+    /** Busca el menu de navegacion inferior. */
+    private fun findNavigationView(root: ViewGroup): View? {
         val queue = ArrayDeque<View>()
         queue.add(root)
         while (queue.isNotEmpty()) {
             val view = queue.removeFirst()
-            if (view is TextView) {
-                val text = view.text?.toString()?.trim().orEmpty()
-                if (text.equals("Descargas", ignoreCase = true) ||
-                    text.equals("Downloads", ignoreCase = true) ||
-                    text.matches(Regex("(?i)^descargas?\\s*\\(\\d+\\)$"))
-                ) {
-                    return view
-                }
+            val name = view.javaClass.name
+            if (name.contains("BottomNavigationView") || name.contains("NavigationBarView")) {
+                return view
             }
             if (view is ViewGroup) {
                 for (index in 0 until view.childCount) queue.add(view.getChildAt(index))
             }
         }
         return null
+    }
+
+    /** Busca un id de recurso por nombre (sin depender de la clase R). */
+    private fun findById(root: View, activity: Activity, name: String): View? {
+        val id = activity.resources.getIdentifier(name, "id", activity.packageName)
+        if (id == 0) return null
+        return runCatching { root.findViewById<View>(id) }.getOrNull()
     }
 
     /** Crea el boton (pequeno, con los colores del tema). */
@@ -211,41 +314,6 @@ object DlnaUi {
         setPadding(padH, padV, padH, padV)
         tag = BUTTON_TAG
         setOnClickListener { showDevicePicker(activity) }
-    }
-
-    /** Anade el boton al principio del contenedor (encima de la lista). */
-    private fun addToTop(container: ViewGroup, button: View, activity: Activity) {
-        when (container) {
-            is LinearLayout -> {
-                val params = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply {
-                    gravity = Gravity.END
-                    topMargin = dp(activity, 8)
-                    marginEnd = dp(activity, 8)
-                }
-                container.addView(button, 0, params)
-            }
-            is FrameLayout -> {
-                val params = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    Gravity.TOP or Gravity.END,
-                ).apply {
-                    topMargin = dp(activity, 10)
-                    marginEnd = dp(activity, 12)
-                }
-                container.addView(button, params)
-            }
-            else -> {
-                val params = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                )
-                container.addView(button, 0, params)
-            }
-        }
     }
 
     /** Color de acento del tema de la app. */
@@ -368,9 +436,8 @@ object DlnaUi {
         CoroutineScope(Dispatchers.Main).launch {
             val device = withContext(Dispatchers.IO) {
                 val response = SsdpDiscovery.queryHost(ip)
-                val device = response?.let { UpnpDescriptor.fetch(it.location, ip) }
+                response?.let { UpnpDescriptor.fetch(it.location, ip) }
                     ?: UpnpDescriptor.fetchFromIp(ip)
-                device
             }
             progress.dismiss()
             if (device == null) {

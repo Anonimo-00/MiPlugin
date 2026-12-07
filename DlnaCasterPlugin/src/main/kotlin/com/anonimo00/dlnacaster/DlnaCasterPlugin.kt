@@ -47,10 +47,12 @@ class DlnaCasterPlugin : Plugin() {
             override fun onActivityResumed(activity: Activity) {
                 // La pantalla de descargas puede montarse despues, asi que se
                 // comprueba tambien cuando la activity se vuelve a pintar.
-                DlnaUi.install(activity)
+                DlnaUi.onResume(activity)
             }
 
-            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) {
+                DlnaUi.onPause(activity)
+            }
 
             override fun onActivityStopped(activity: Activity) = Unit
 
