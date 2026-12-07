@@ -154,7 +154,9 @@ class FlixLatamProvider : MainAPI() {
                 val episodeUrl = href.substringBefore("#").let { path ->
                     "$path/temporada/$seasonNumber/capitulo/$episodeNumber"
                 }
-                newEpisode(episodeUrl) {
+                // La url del episodio tiene que ser completa: CloudStream
+                // pasa este mismo valor a `loadLinks`, que la pide tal cual.
+                newEpisode("$mainUrl$episodeUrl") {
                     this.name = link.text().trim()
                     this.season = seasonNumber
                     this.episode = episodeNumber

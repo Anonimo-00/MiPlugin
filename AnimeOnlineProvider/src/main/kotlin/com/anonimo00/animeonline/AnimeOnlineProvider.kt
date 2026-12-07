@@ -25,8 +25,13 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import android.util.Base64
 import android.util.Log
+import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
@@ -199,11 +204,11 @@ class AnimeOnlineProvider : MainAPI() {
         // de la misma red) se pide tal cual: concatenandole el dominio saldria
         // "https://veranime...https://9anime.qpon/..." y la ficha no cargaria.
         if (path.startsWith("http")) {
-            return getWithBypass(path)
+            return getStable(path)
         }
         for (domain in DOMAINS) {
             val response = try {
-                getWithBypass("$domain$path")
+                getStable("$domain$path")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -253,6 +258,27 @@ class AnimeOnlineProvider : MainAPI() {
             Log.w(name, "Fallo al pedir la url definitiva $finalUrl: ${e.message}")
             first
         }
+    }
+
+    /**
+     * Pide una url reintentando cuando el sitio contesta 500.
+     *
+     * `veranime.ninja` se cae a ratos ("Error establishing a database
+     * connection") y basta con repetir la peticion para que responda.
+     */
+    private suspend fun getStable(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+    ): com.lagradost.nicehttp.NiceResponse {
+        var response = getWithBypass(url, headers)
+        var attempt = 0
+        while (response.code == 500 && attempt < 2) {
+            attempt++
+            Log.w(name, "El sitio devolvio un 500, se reintenta ($attempt): $url")
+            delay(1_200L * attempt)
+            response = getWithBypass(url, headers)
+        }
+        return response
     }
 
     /** true si la respuesta sigue siendo el reto de Cloudflare. */
@@ -329,6 +355,7 @@ class AnimeOnlineProvider : MainAPI() {
         }
 
         val episodes = filmEpisodes(document).ifEmpty { dooEpisodes(document) }
+            .ifEmpty { restEpisodes(url) }
 
         // Sin episodios puede ser una pelicula (DooPlay las trae con el
         // reproductor en la propia ficha): se devuelve como pelicula para que
@@ -382,6 +409,47 @@ class AnimeOnlineProvider : MainAPI() {
                 this.episode = number
             }
         }
+
+    /**
+     * Episodios por la API de WordPress.
+     *
+     * En `veranime.ninja` la ficha NO trae la lista de episodios (la carga el
+     * javascript con ajax), asi que sin esto la serie se abre sin episodios y
+     * no hay nada que reproducir. En la api cada episodio es una entrada con
+     * el slug `<serie>-episodio-<n>` y su url canonica.
+     */
+    private suspend fun restEpisodes(url: String): List<Episode> {
+        val slug = url.substringBefore("?")
+            .trimEnd('/')
+            .substringAfterLast('/')
+            .takeIf { it.isNotBlank() } ?: return emptyList()
+        val base = originOf(url) ?: mainUrl
+        val texts = coroutineScope {
+            (1..MAX_REST_EPISODES).map { number ->
+                async {
+                    runCatching {
+                        app.get("$base/wp-json/wp/v2/episodes?slug=$slug-episodio-$number").text
+                    }.getOrNull()
+                }
+            }.awaitAll()
+        }
+        val episodes = mutableListOf<Episode>()
+        texts.forEachIndexed { index, text ->
+            if (text.isNullOrBlank()) return@forEachIndexed
+            val array = runCatching { JSONArray(text) }.getOrNull() ?: return@forEachIndexed
+            val item = array.optJSONObject(0) ?: return@forEachIndexed
+            val link = item.optString("link").takeIf { it.isNotBlank() } ?: return@forEachIndexed
+            val number = index + 1
+            val title = item.optJSONObject("title")?.optString("rendered").orEmpty()
+            episodes += newEpisode(link) {
+                this.name = title.ifBlank { "Episodio $number" }
+                this.season = 1
+                this.episode = number
+            }
+        }
+        Log.w(name, "Episodios de $slug por la api: ${episodes.size}")
+        return episodes
+    }
 
     // ---------- links ----------
 
@@ -755,6 +823,14 @@ class AnimeOnlineProvider : MainAPI() {
         runCatching { java.net.URI(url).host.orEmpty().lowercase() }.getOrDefault("")
 
     companion object {
+        /**
+         * Maximo de episodios que se buscan en la api de WordPress.
+         *
+         * Cada episodio se pide por su slug (`<serie>-episodio-<n>`), asi que
+         * el limite evita hacer miles de peticiones en las series largas.
+         */
+        private const val MAX_REST_EPISODES = 24
+
         /**
          * Dominios por orden de preferencia. `veranime.ninja` responde sin reto
          * y trae el mismo catalogo que la red oficial; `ver2.animeonline.ninja`
