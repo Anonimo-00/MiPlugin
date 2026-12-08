@@ -3,141 +3,183 @@ package com.anonimo00.dlnacaster.player
 import android.app.Activity
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
+import com.anonimo00.dlnacaster.media.LocalMedia
+import com.anonimo00.dlnacaster.media.PlaybackSource
+import com.lagradost.cloudstream3.ui.player.ExtractorUri
 import com.lagradost.cloudstream3.utils.ExtractorLink
-import java.io.File
+import com.lagradost.cloudstream3.utils.downloader.VideoDownloadManager
 
 /**
  * Puente con el reproductor de CloudStream.
  *
- * El player de CS3 es un fragment XML que usa un `androidx.media3.ui.PlayerView`
- * con el layout `PlayerCustomLayoutBinding`. El objeto `CS3IPlayer` tiene el
- * campo `currentLink` con el enlace online que se esta reproduciendo (con sus
- * cabeceras y su referer).
+ * El reproductor de CS3 es un fragment (`GeneratorPlayer`) que usa un
+ * `androidx.media3.ui.PlayerView`. Hay dos objetos distintos y es importante
+ * no confundirlos:
  *
- * Si lo que se reproduce es un **archivo local** (una descarga), el
- * `currentLink` no sirve: el TV no puede abrir un `file://` ni un
- * `content://`. En ese caso se saca la ruta real del archivo (del propio
- * player) y se sirve por HTTP desde el movil (ver `LocalHttpServer`).
+ *  - el **ExoPlayer** que sale de `PlayerView.getPlayer()`: es el que
+ *    reproduce, pero no sabe si lo que suena es un enlace de internet o una
+ *    descarga;
+ *  - el **CS3IPlayer** (`AbstractPlayerFragment.getPlayer()`): es el que
+ *    guarda `currentLink` (enlace de internet) y `currentDownloadedFile`
+ *    (descarga local). Es el que hay que mirar para decidir el modo.
  *
- * Todo esto se lee por reflexion para no depender de clases internas que
+ * Con el CS3IPlayer se decide solo si lo que se reproduce es una descarga
+ * (hay que servirlo por HTTP) o un enlace de red (el televisor lo abre
+ * directamente).
+ *
+ * El CS3IPlayer se lee por reflexion para no depender de clases internas que
  * puedan cambiar de una version a otra.
  */
 object PlayerBridge {
 
-    /** Lo que se esta reproduciendo ahora mismo. */
-    data class Current(
-        /** Enlace (remoto o local). */
-        val url: String,
-        /** Nombre del enlace. */
-        val name: String,
-        val referer: String?,
-        val headers: Map<String, String>,
-        /** Archivo local si lo que se reproduce esta en el movil. */
-        val localFile: File? = null,
-    ) {
-        /** true si el contenido es remoto y el TV puede abrirlo directamente. */
-        val isRemote: Boolean get() = localFile == null && url.startsWith("http")
-    }
+    private const val TAG = "DlnaCaster"
 
-    /** Devuelve lo que se esta reproduciendo (null si no se puede saber). */
-    fun currentLink(activity: Activity): Current? {
+    /**
+     * Devuelve lo que se esta reproduciendo (null si no se puede saber).
+     *
+     * El orden de comprobacion es importante: primero se mira la descarga
+     * local y despues el enlace de red, porque cuando se reproduce una
+     * descarga el enlace de red puede seguir siendo el de la ultima vez.
+     */
+    fun currentSource(activity: Activity): PlaybackSource? {
         val root = activity.window?.decorView?.findViewById<ViewGroup>(android.R.id.content)
             ?: return null
-        val player = findPlayer(root) ?: return null
 
-        // 1) Enlace online (campo currentLink del CS3IPlayer).
-        readCurrentLink(player)?.let { link ->
-            val url = link.url?.takeIf { it.isNotBlank() } ?: return@let
-            val local = localFileOf(activity, url)
-            return Current(
-                url = url,
-                name = link.name?.takeIf { it.isNotBlank() } ?: "Video",
-                referer = link.referer,
-                headers = link.headers.orEmpty(),
-                localFile = local,
-            )
+        val player = findCs3Player(root)
+
+        if (player != null) {
+            // 1) Descarga local (`currentDownloadedFile`).
+            readDownloadedFile(player)?.let { downloaded ->
+                val uri = resolveUri(activity, downloaded)
+                if (uri != null) {
+                    // El nombre del archivo (con extension) es lo que da el
+                    // tipo MIME; el nombre del capitulo es lo que se muestra.
+                    val fileName = downloaded.displayName?.takeIf { it.isNotBlank() }
+                        ?: LocalMedia.displayName(activity, uri)
+                    val title = downloaded.name?.takeIf { it.isNotBlank() }
+                        ?: fileName
+                        ?: "Video"
+                    return PlaybackSource.Local(
+                        name = title,
+                        uri = uri,
+                        displayName = fileName,
+                        relativePath = downloaded.relativePath,
+                        basePath = downloaded.basePath,
+                    ).also {
+                        Log.d(TAG, "Modo: DISCO (descarga local) -> ${it.uri}")
+                    }
+                }
+                Log.d(TAG, "Hay una descarga pero no se ha podido resolver su ruta")
+            }
+
+            // 2) Enlace de internet (`currentLink`).
+            readCurrentLink(player)?.let { link ->
+                val url = link.url?.takeIf { it.isNotBlank() }
+                if (url != null) {
+                    val source = sourceOf(activity, url, link.name)
+                    if (source != null) {
+                        Log.d(TAG, "Modo: RED -> ${source.key}")
+                        return source
+                    }
+                }
+            }
         }
 
-        // 2) URI real que esta reproduciendo el ExoPlayer (sirve para los
-        //    archivos locales).
-        val uri = readCurrentUri(player) ?: return null
-        val local = localFileOf(activity, uri)
-        val name = local?.nameWithoutExtension ?: uri.substringAfterLast('/')
-        return Current(
-            url = uri,
-            name = name.ifBlank { "Video" },
-            referer = null,
-            headers = emptyMap(),
-            localFile = local,
-        )
+        // 3) Respaldo: la URI que esta reproduciendo el ExoPlayer.
+        val uri = currentMediaUri(root) ?: return null
+        val source = sourceOf(activity, uri.toString(), null)
+        if (source != null) Log.d(TAG, "Modo por la URI del ExoPlayer -> ${source.key}")
+        return source
     }
 
     /** Pausa la reproduccion local (para no oirla a la vez que en la TV). */
     fun pauseLocal(activity: Activity) {
         val root = activity.window?.decorView?.findViewById<ViewGroup>(android.R.id.content)
             ?: return
-        val player = findPlayer(root) ?: return
+        val exo = exoPlayerOf(root) ?: return
         runCatching {
-            val method = player.javaClass.methods.firstOrNull {
+            val method = exo.javaClass.methods.firstOrNull {
                 it.name == "pause" && it.parameterCount == 0
             } ?: return
-            method.invoke(player)
+            method.invoke(exo)
         }
     }
 
-    /** Instancia del player (CS3IPlayer) que esta reproduciendo. */
-    private fun findPlayer(root: ViewGroup): Any? {
-        // 1) El PlayerView de media3 tiene el player asignado.
-        val playerView = findPlayerView(root)
-        if (playerView != null) {
-            val player = runCatching {
-                val method = playerView.javaClass.methods.firstOrNull {
-                    it.name == "getPlayer" && it.parameterCount == 0
-                } ?: return@runCatching null
-                method.invoke(playerView)
-            }.getOrNull()
-            if (player != null) return player
-        }
-        // 2) Respaldo: un campo del fragment que sea el CS3IPlayer.
-        val fragment = findPlayerFragment(root)
-        if (fragment != null) {
-            var clazz: Class<*>? = fragment.javaClass
-            while (clazz != null) {
-                val field = clazz.declaredFields.firstOrNull {
-                    it.type.name.endsWith("CS3IPlayer")
-                }
-                if (field != null) {
-                    field.isAccessible = true
-                    val value = runCatching { field.get(fragment) }.getOrNull()
-                    if (value != null) return value
-                }
-                clazz = clazz.superclass
+    /** Clasifica una URL (o URI) segun su esquema. */
+    private fun sourceOf(context: Context, url: String, name: String?): PlaybackSource? {
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return null
+        return when (uri.scheme?.lowercase()) {
+            "http", "https" -> PlaybackSource.Network(
+                name = name?.takeIf { it.isNotBlank() } ?: "Video",
+                url = url,
+            )
+            "file", "content" -> {
+                val displayName = LocalMedia.displayName(context, uri)
+                    ?: uri.lastPathSegment?.substringAfterLast('/')
+                    ?: "Video"
+                PlaybackSource.Local(
+                    name = displayName,
+                    uri = uri,
+                    displayName = displayName,
+                )
             }
+            else -> null
+        }
+    }
+
+    /**
+     * Ruta real del archivo descargado.
+     *
+     * Normalmente ya viene en la `ExtractorUri`, pero si el reproductor todavia
+     * no la ha resuelto se le pregunta a CloudStream con el id de la descarga.
+     */
+    private fun resolveUri(context: Context, downloaded: ExtractorUri): Uri? {
+        val uri = downloaded.uri
+        if (uri != null && uri.toString().isNotBlank() && uri != Uri.EMPTY) return uri
+        val id = downloaded.id ?: return null
+        val info = runCatching { VideoDownloadManager.getDownloadFileInfo(context, id) }
+            .getOrNull()
+        return info?.path
+    }
+
+    /** Campo privado `currentDownloadedFile` del CS3IPlayer. */
+    private fun readDownloadedFile(player: Any): ExtractorUri? {
+        var clazz: Class<*>? = player.javaClass
+        while (clazz != null) {
+            val field = clazz.declaredFields.firstOrNull { it.name == "currentDownloadedFile" }
+            if (field != null) {
+                field.isAccessible = true
+                return runCatching { field.get(player) as? ExtractorUri }.getOrNull()
+            }
+            clazz = clazz.superclass
         }
         return null
     }
 
-    /** Busca el PlayerView de media3 en el arbol de vistas. */
-    private fun findPlayerView(root: ViewGroup): View? {
-        val queue = ArrayDeque<View>()
-        queue.add(root)
-        var fallback: View? = null
-        while (queue.isNotEmpty()) {
-            val view = queue.removeFirst()
-            val name = view.javaClass.name
-            if (name == "androidx.media3.ui.PlayerView") return view
-            if (name.endsWith("PlayerView") && fallback == null) fallback = view
-            if (view is ViewGroup) {
-                for (index in 0 until view.childCount) queue.add(view.getChildAt(index))
+    /** Campo privado `currentLink` del CS3IPlayer. */
+    private fun readCurrentLink(player: Any): ExtractorLink? {
+        var clazz: Class<*>? = player.javaClass
+        while (clazz != null) {
+            val field = clazz.declaredFields.firstOrNull { it.name == "currentLink" }
+            if (field != null) {
+                field.isAccessible = true
+                return runCatching { field.get(player) as? ExtractorLink }.getOrNull()
             }
+            clazz = clazz.superclass
         }
-        return fallback
+        return null
     }
 
-    /** Fragment del reproductor (si esta en pantalla). */
-    private fun findPlayerFragment(root: ViewGroup): Any? {
+    /**
+     * Busca el CS3IPlayer (el `IPlayer` del fragment del reproductor).
+     *
+     * Ojo: `PlayerView.getPlayer()` devuelve el ExoPlayer, no el CS3IPlayer.
+     * El CS3IPlayer vive en el fragment (`AbstractPlayerFragment.getPlayer()`).
+     */
+    private fun findCs3Player(root: ViewGroup): Any? {
         val activity = root.context as? Activity ?: return null
         val manager = runCatching {
             val method = activity.javaClass.methods.firstOrNull {
@@ -145,10 +187,41 @@ object PlayerBridge {
             } ?: return null
             method.invoke(activity)
         }.getOrNull() ?: return null
-        return collectFragments(manager).firstOrNull { fragment ->
-            val name = fragment.javaClass.name
-            name.contains("ui.player") && !name.contains("downloaded")
+        val fragments = collectFragments(manager).filter { isPlayerFragment(it) }
+        // Puede haber mas de un fragment de reproductor (por ejemplo, el que
+        // se queda en el historial): se usa el que tenga un player vivo.
+        for (fragment in fragments) {
+            val player = playerOf(fragment)
+            if (player != null) {
+                Log.d(TAG, "Reproductor encontrado: ${player.javaClass.name}")
+                return player
+            }
         }
+        Log.d(TAG, "No se ha encontrado ningun reproductor activo")
+        return null
+    }
+
+    /** El `IPlayer` (CS3IPlayer) del fragment del reproductor. */
+    private fun playerOf(fragment: Any): Any? {
+        val methods = fragment.javaClass.methods.filter {
+            it.name == "getPlayer" && it.parameterCount == 0
+        }
+        // Se prefiere el getter del propio AbstractPlayerFragment.
+        val method = methods.firstOrNull {
+            it.declaringClass.name.endsWith("AbstractPlayerFragment")
+        } ?: methods.firstOrNull()
+        method ?: return null
+        return runCatching { method.invoke(fragment) }.getOrNull()
+    }
+
+    /** true si el fragment es (o hereda de) el fragment del reproductor. */
+    private fun isPlayerFragment(fragment: Any): Boolean {
+        var clazz: Class<*>? = fragment.javaClass
+        while (clazz != null) {
+            if (clazz.name.endsWith("AbstractPlayerFragment")) return true
+            clazz = clazz.superclass
+        }
+        return false
     }
 
     /** Todos los fragments (incluidos los de los NavHostFragment). */
@@ -175,33 +248,37 @@ object PlayerBridge {
         return result
     }
 
-    /** Campo privado `currentLink` del CS3IPlayer. */
-    private fun readCurrentLink(player: Any): ExtractorLink? {
-        var clazz: Class<*>? = player.javaClass
-        while (clazz != null) {
-            val field = clazz.declaredFields.firstOrNull { it.name == "currentLink" }
-            if (field != null) {
-                field.isAccessible = true
-                return runCatching { field.get(player) as? ExtractorLink }.getOrNull()
+    /** El ExoPlayer que hay en pantalla (el que reproduce de verdad). */
+    private fun exoPlayerOf(root: ViewGroup): Any? {
+        val playerView = findPlayerView(root) ?: return null
+        return runCatching {
+            val method = playerView.javaClass.methods.firstOrNull {
+                it.name == "getPlayer" && it.parameterCount == 0
+            } ?: return@runCatching null
+            method.invoke(playerView)
+        }.getOrNull()
+    }
+
+    /** Busca el PlayerView de media3 en el arbol de vistas. */
+    private fun findPlayerView(root: ViewGroup): View? {
+        val queue = ArrayDeque<View>()
+        queue.add(root)
+        var fallback: View? = null
+        while (queue.isNotEmpty()) {
+            val view = queue.removeFirst()
+            val name = view.javaClass.name
+            if (name == "androidx.media3.ui.PlayerView") return view
+            if (name.endsWith("PlayerView") && fallback == null) fallback = view
+            if (view is ViewGroup) {
+                for (index in 0 until view.childCount) queue.add(view.getChildAt(index))
             }
-            clazz = clazz.superclass
         }
-        return null
+        return fallback
     }
 
     /** URI que esta reproduciendo el ExoPlayer ahora mismo. */
-    private fun readCurrentUri(player: Any): String? {
-        var clazz: Class<*>? = player.javaClass
-        var exoPlayer: Any? = null
-        while (clazz != null && exoPlayer == null) {
-            val field = clazz.declaredFields.firstOrNull { it.name == "exoPlayer" }
-            if (field != null) {
-                field.isAccessible = true
-                exoPlayer = runCatching { field.get(player) }.getOrNull()
-            }
-            clazz = clazz.superclass
-        }
-        val exo = exoPlayer ?: return null
+    private fun currentMediaUri(root: ViewGroup): Uri? {
+        val exo = exoPlayerOf(root) ?: return null
         val mediaItem = runCatching {
             val method = exo.javaClass.methods.firstOrNull {
                 it.name == "getCurrentMediaItem" && it.parameterCount == 0
@@ -214,39 +291,12 @@ object PlayerBridge {
             } ?: return@runCatching null
             method.invoke(mediaItem)
         }.getOrNull() ?: return null
-        return runCatching {
+        val uri = runCatching {
             val method = configuration.javaClass.methods.firstOrNull {
                 it.name == "getUri" && it.parameterCount == 0
             } ?: return@runCatching null
-            method.invoke(configuration)?.toString()
-        }.getOrNull()
+            method.invoke(configuration)
+        }.getOrNull() ?: return null
+        return runCatching { Uri.parse(uri.toString()) }.getOrNull()
     }
-
-    /**
-     * Si la URI apunta a un archivo del movil, devuelve ese archivo.
-     *
-     *  - `file://...` -> la ruta directa.
-     *  - `content://...` -> se copia a la cache para poder servirlo.
-     */
-    private fun localFileOf(context: Context, uri: String): File? {
-        val parsed = runCatching { Uri.parse(uri) }.getOrNull() ?: return null
-        return when (parsed.scheme?.lowercase()) {
-            "file" -> parsed.path?.let { File(it) }?.takeIf { it.exists() }
-            "content" -> copyContent(context, parsed)
-            else -> null
-        }
-    }
-
-    /** Copia un contenido `content://` a la cache del plugin. */
-    private fun copyContent(context: Context, uri: Uri): File? = runCatching {
-        val name = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-            ?: "video${System.currentTimeMillis()}"
-        val target = File(context.cacheDir, "dlna_$name")
-        if (!target.exists() || target.length() == 0L) {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
-            } ?: return null
-        }
-        target
-    }.getOrNull()
 }

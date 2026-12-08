@@ -8,10 +8,11 @@
     <!-- Necesario para que el multicast (SSDP) no se filtre en redes Wi-Fi. -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
-    <!-- Lectura de los videos ya descargados (solo en las versiones que lo piden). -->
-    <uses-permission
-        android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="32" />
-    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <!--
+        No se piden permisos de almacenamiento: las descargas se leen con las
+        mismas APIs que usa CloudStream (el arbol SAF que el usuario concedio o
+        MediaStore), asi que no hacen falta. Ademas, el `.cs3` no incluye el
+        AndroidManifest.xml del plugin, por lo que aqui no se aplicaria nada.
+    -->
 
 </manifest>

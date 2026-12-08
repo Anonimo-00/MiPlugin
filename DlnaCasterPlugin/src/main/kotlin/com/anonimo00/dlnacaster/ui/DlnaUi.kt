@@ -3,7 +3,6 @@ package com.anonimo00.dlnacaster.ui
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
-import android.content.pm.PackageManager
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
@@ -19,7 +18,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import com.anonimo00.dlnacaster.http.LocalHttpServer
-import com.anonimo00.dlnacaster.media.VideoFiles
+import com.anonimo00.dlnacaster.media.DownloadLibrary
+import com.anonimo00.dlnacaster.media.LocalMedia
+import com.anonimo00.dlnacaster.media.PlaybackSource
 import com.anonimo00.dlnacaster.net.NetworkUtils
 import com.anonimo00.dlnacaster.net.SubnetScanner
 import com.anonimo00.dlnacaster.player.PlayerBridge
@@ -27,7 +28,6 @@ import com.anonimo00.dlnacaster.soap.AvTransportClient
 import com.anonimo00.dlnacaster.ssdp.SsdpDiscovery
 import com.anonimo00.dlnacaster.upnp.UpnpDescriptor
 import com.anonimo00.dlnacaster.upnp.UpnpDevice
-import java.io.File
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,10 +44,15 @@ import kotlinx.coroutines.withContext
  *
  * Al pulsarlo:
  *  - se buscan los televisores DLNA de la red,
- *  - se elige uno y se le manda lo que se esta reproduciendo ahora mismo
- *    (el enlace lo da `CS3IPlayer.currentLink`),
- *  - y se queda vigilando: cuando cambia de episodio, el nuevo enlace se
- *    manda al televisor automaticamente, para que la serie continue alli.
+ *  - se elige uno y se le manda lo que se esta reproduciendo ahora mismo.
+ *
+ * El modo se decide solo: si lo que se reproduce es una **descarga** del
+ * movil, se publica en el servidor HTTP del propio telefono y se le pasa al
+ * televisor la url HTTP (el televisor no sabe abrir un `content://`); si es un
+ * **enlace de internet**, se le pasa la url directamente.
+ *
+ * Con el boton pulsado (o con pulsacion larga) se puede elegir tambien uno de
+ * los videos ya descargados, sin necesidad de permisos de almacenamiento.
  */
 object DlnaUi {
 
@@ -59,7 +64,7 @@ object DlnaUi {
     /** Marcador del boton ya puesto, para no duplicarlo. */
     private const val BUTTON_TAG = "com.anonimo00.dlnacaster.button"
 
-    /** Servidor HTTP en marcha (se reutiliza entre envios). */
+    /** Servidor HTTP en marcha (se reutiliza entre envios y capitulos). */
     private val server = LocalHttpServer()
 
     private val handler = Handler(Looper.getMainLooper())
@@ -70,14 +75,38 @@ object DlnaUi {
     /** true si el sondeo esta activo. */
     private var polling = false
 
-    /** Sesion de transmision activa (televisor + ultimo enlace enviado). */
+    /** Sesion de transmision activa (televisor + ultimo contenido enviado). */
     private var session: Session? = null
+
+    /** Que se quiere hacer cuando se elija un televisor. */
+    private enum class Mode {
+        /** Mandar lo que se esta reproduciendo. */
+        PLAY_CURRENT,
+
+        /** Elegir uno de los videos descargados. */
+        PICK_DOWNLOAD,
+    }
+
+    /** Modo pendiente (lo elige el boton del reproductor). */
+    private var mode: Mode = Mode.PLAY_CURRENT
 
     /** Datos de la transmision en curso. */
     private data class Session(
         val device: UpnpDevice,
-        var lastUrl: String,
+        /** Identidad del contenido enviado (para saber si hay que reenviar). */
+        var lastKey: String,
         var lastName: String,
+        /** Url que se le paso al televisor por ultima vez. */
+        var lastUrl: String,
+        /** true si se debe seguir al reproductor cuando cambia de capitulo. */
+        val follow: Boolean,
+    )
+
+    /** Resultado de enviar algo al televisor. */
+    private data class SendResult(
+        val ok: Boolean,
+        val message: String,
+        val url: String?,
     )
 
     /** Se llama al cargar el plugin: arranca el sondeo. */
@@ -126,7 +155,7 @@ object DlnaUi {
         return null
     }
 
-    /** Sondeo: coloca el boton y vigila el enlace que se reproduce. */
+    /** Sondeo: coloca el boton y vigila lo que se reproduce. */
     private fun startPolling() {
         if (polling) return
         polling = true
@@ -145,25 +174,35 @@ object DlnaUi {
     }
 
     /**
-     * Si hay una transmision activa y el enlace que se reproduce ha
-     * cambiado (nuevo episodio), se manda el nuevo al televisor.
+     * Si hay una transmision activa y lo que se reproduce ha cambiado (nuevo
+     * capitulo), se manda lo nuevo al televisor.
+     *
+     * Se compara la **identidad del contenido** y no la url: asi no se
+     * reenvia la orden cada 1,5 segundos (que es lo que pasaba antes, porque
+     * la url de la descarga y la que se servia no coincidian).
      */
     private fun followEpisode(activity: Activity) {
         val current = session ?: return
-        val playing = runCatching { PlayerBridge.currentLink(activity) }.getOrNull() ?: return
-        if (playing.url == current.lastUrl) return
-        Log.d(TAG, "Nuevo enlace en el reproductor: ${playing.name} -> ${current.device.friendlyName}")
-        current.lastUrl = playing.url
-        current.lastName = playing.name
+        if (!current.follow) return
+        val source = runCatching { PlayerBridge.currentSource(activity) }.getOrNull() ?: return
+        if (source.key == current.lastKey) return
+        Log.d(TAG, "Nuevo contenido en el reproductor: ${source.name} -> ${current.device.friendlyName}")
+        val context = appContext ?: activity
         CoroutineScope(Dispatchers.IO).launch {
-            val ok = AvTransportClient.setUri(current.device, playing.url, playing.name) &&
-                AvTransportClient.play(current.device)
+            val result = send(context, current.device, source)
             withContext(Dispatchers.Main) {
-                Toast.makeText(
-                    activity,
-                    if (ok) "Enviado al televisor: ${playing.name}" else "El televisor no acepto el nuevo capitulo",
-                    Toast.LENGTH_LONG,
-                ).show()
+                if (result.ok) {
+                    current.lastKey = source.key
+                    current.lastName = source.name
+                    current.lastUrl = result.url.orEmpty()
+                    Toast.makeText(
+                        activity,
+                        "Enviado al televisor: ${source.name}",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                } else {
+                    Toast.makeText(activity, result.message, Toast.LENGTH_LONG).show()
+                }
             }
         }
     }
@@ -299,7 +338,16 @@ object DlnaUi {
             }
         }
         tag = BUTTON_TAG
-        setOnClickListener { showDevicePicker(activity) }
+        setOnClickListener {
+            mode = Mode.PLAY_CURRENT
+            showDevicePicker(activity)
+        }
+        // Pulsacion larga: elegir uno de los videos descargados.
+        setOnLongClickListener {
+            mode = Mode.PICK_DOWNLOAD
+            showDevicePicker(activity)
+            true
+        }
     }
 
     /** Todos los fragments (incluidos los de los NavHostFragment). */
@@ -337,7 +385,7 @@ object DlnaUi {
 
     /**
      * Muestra la lista de televisores encontrados y, al elegir uno, manda
-     * lo que se esta reproduciendo.
+     * lo que se esta reproduciendo (o un video descargado).
      */
     fun showDevicePicker(activity: Activity) {
         val context = appContext ?: activity
@@ -463,7 +511,12 @@ object DlnaUi {
         AlertDialog.Builder(activity)
             .setTitle("Transmitir a un televisor")
             .setItems(labels) { _, which ->
-                castCurrent(activity, devices[which])
+                val device = devices[which]
+                if (mode == Mode.PICK_DOWNLOAD) {
+                    pickDownloadedFile(activity, device)
+                } else {
+                    castCurrent(activity, device)
+                }
             }
             .setNegativeButton("Cancelar", null)
             .show()
@@ -471,8 +524,8 @@ object DlnaUi {
 
     /** Manda al televisor lo que se esta reproduciendo ahora. */
     private fun castCurrent(activity: Activity, device: UpnpDevice) {
-        val playing = runCatching { PlayerBridge.currentLink(activity) }.getOrNull()
-        if (playing == null) {
+        val source = runCatching { PlayerBridge.currentSource(activity) }.getOrNull()
+        if (source == null) {
             AlertDialog.Builder(activity)
                 .setTitle("No se ha podido leer lo que se reproduce")
                 .setMessage(
@@ -486,202 +539,159 @@ object DlnaUi {
                 .show()
             return
         }
-        // Si lo que se reproduce esta en el movil, el TV no puede abrirlo
-        // directamente: se sirve por HTTP desde aqui.
-        val local = playing.localFile
-        if (local != null) {
-            sendLocalFile(activity, device, local, playing.name)
-            return
-        }
-        send(activity, device, playing.url, playing.name)
+        cast(activity, device, source, follow = true)
     }
 
-    /** Envia un archivo del movil sirviéndolo por HTTP. */
-    private fun sendLocalFile(
+    /**
+     * Envia algo al televisor.
+     *
+     * Es el unico camino de envio: tanto si es un enlace de internet como si
+     * es una descarga, se decide aqui como se le pasa al televisor.
+     */
+    private fun cast(
         activity: Activity,
         device: UpnpDevice,
-        file: File,
-        name: String,
+        source: PlaybackSource,
+        follow: Boolean,
     ) {
         val context = appContext ?: activity
-        val progress = AlertDialog.Builder(activity)
-            .setMessage("Transmitiendo $name...")
-            .setCancelable(false)
-            .create()
-        progress.show()
-        CoroutineScope(Dispatchers.Main).launch {
-            val result = withContext(Dispatchers.IO) {
-                val ip = NetworkUtils.localIpAddress(context)
-                if (ip == null) {
-                    "No se ha podido Averiguar la IP local del telefono"
-                } else {
-                    val extension = file.extension.ifBlank { "mp4" }
-                    val subtitles = subtitleOf(file)
-                    val base = server.start(
-                        address = ip,
-                        video = file,
-                        subtitles = subtitles,
-                        videoPath = "/media.$extension",
-                    )
-                    if (base == null) {
-                        "No se pudo arrancar el servidor HTTP"
-                    } else {
-                        val media = server.url("/media.$extension")
-                        val subtitleUrl = subtitles?.let { server.url("/subs.srt") }
-                        val ok = AvTransportClient.setUri(device, media, name, subtitleUrl) &&
-                            AvTransportClient.play(device)
-                        if (ok) "Enviado a ${device.friendlyName}: $name" else "El televisor no acepto la orden"
-                    }
-                }
-            }
-            progress.dismiss()
-            if (result.startsWith("Enviado")) {
-                session = Session(device, "file://${file.absolutePath}", name)
-                runCatching { PlayerBridge.pauseLocal(activity) }
-            }
-            Toast.makeText(activity, result, Toast.LENGTH_LONG).show()
-        }
-    }
-
-    /** Subtitulo con el mismo nombre que el video. */
-    private fun subtitleOf(file: File): File? {
-        val folder = file.parentFile ?: return null
-        val base = file.nameWithoutExtension
-        return folder.listFiles()?.firstOrNull { candidate ->
-            candidate.isFile && candidate.extension.equals("srt", ignoreCase = true) &&
-                candidate.nameWithoutExtension.equals(base, ignoreCase = true)
-        }
-    }
-
-    /** Envia un enlace al televisor y abre la sesion de seguimiento. */
-    private fun send(activity: Activity, device: UpnpDevice, url: String, name: String) {
         val progress = AlertDialog.Builder(activity)
             .setMessage("Transmitiendo a ${device.friendlyName}...")
             .setCancelable(false)
             .create()
         progress.show()
         CoroutineScope(Dispatchers.Main).launch {
-            val ok = withContext(Dispatchers.IO) {
-                AvTransportClient.setUri(device, url, name) && AvTransportClient.play(device)
-            }
+            val result = withContext(Dispatchers.IO) { send(context, device, source) }
             progress.dismiss()
-            if (ok) {
-                session = Session(device, url, name)
+            Toast.makeText(activity, result.message, Toast.LENGTH_LONG).show()
+            if (result.ok) {
+                session = Session(
+                    device = device,
+                    lastKey = source.key,
+                    lastName = source.name,
+                    lastUrl = result.url.orEmpty(),
+                    follow = follow,
+                )
                 // Se pausa el movil para no oirlo a la vez que en la TV.
                 runCatching { PlayerBridge.pauseLocal(activity) }
-                Toast.makeText(
-                    activity,
-                    "Enviado a ${device.friendlyName}: $name",
-                    Toast.LENGTH_LONG,
-                ).show()
-            } else {
-                Toast.makeText(
-                    activity,
-                    "El televisor no acepto la orden",
-                    Toast.LENGTH_LONG,
-                ).show()
             }
         }
     }
 
+    /**
+     * Envia el contenido al televisor y devuelve como ha ido.
+     *
+     *  - Enlace de internet: se le pasa la url directamente (el televisor la
+     *    abre por su cuenta).
+     *  - Descarga local: se publica en el servidor HTTP del movil y se le
+     *    pasa la url HTTP. El televisor no puede abrir un `content://`.
+     */
+    private fun send(
+        context: Context,
+        device: UpnpDevice,
+        source: PlaybackSource,
+    ): SendResult = when (source) {
+        is PlaybackSource.Network -> {
+            val mime = LocalMedia.mimeTypeOfUrl(source.url)
+            val ok = AvTransportClient.setUri(device, source.url, source.name, null, mime) &&
+                AvTransportClient.play(device)
+            SendResult(
+                ok = ok,
+                message = if (ok) {
+                    "Enviado a ${device.friendlyName}: ${source.name}"
+                } else {
+                    "El televisor no acepto la orden"
+                },
+                url = source.url,
+            )
+        }
+        is PlaybackSource.Local -> sendLocal(context, device, source)
+    }
+
+    /** Publica la descarga en el servidor local y la manda al televisor. */
+    private fun sendLocal(
+        context: Context,
+        device: UpnpDevice,
+        source: PlaybackSource.Local,
+    ): SendResult {
+        val ip = NetworkUtils.localIpAddress(context)
+            ?: return SendResult(
+                false,
+                "No se ha podido averiguar la IP local del telefono",
+                null,
+            )
+        if (!server.ensureStarted(context, ip)) {
+            return SendResult(false, "No se pudo arrancar el servidor HTTP", null)
+        }
+        val media = LocalMedia(source.uri, source.displayName ?: source.name, source.length)
+        val subtitles = source.subtitles(context)
+        val published = server.publish(media, subtitles)
+            ?: return SendResult(false, "No se pudo publicar el video en el servidor", null)
+        val mediaUrl = server.url(published.mediaPath)
+        val subtitleUrl = published.subtitlePath?.let { server.url(it) }
+        val ok = AvTransportClient.setUri(
+            device = device,
+            mediaUrl = mediaUrl,
+            title = source.name,
+            subtitleUrl = subtitleUrl,
+            mimeType = media.mimeType,
+        ) && AvTransportClient.play(device)
+        Log.d(TAG, "Enviado al TV: $mediaUrl (${media.mimeType})")
+        return SendResult(
+            ok = ok,
+            message = if (ok) {
+                "Enviado a ${device.friendlyName}: ${source.name}"
+            } else {
+                "El televisor no acepto la orden"
+            },
+            url = mediaUrl,
+        )
+    }
+
     /** Opcion secundaria: enviar un video ya descargado. */
     private fun pickDownloadedFile(activity: Activity, device: UpnpDevice) {
-        ensurePermission(activity) {
-            val videos = VideoFiles.list(appContext ?: activity)
-            if (videos.isEmpty()) {
+        val context = appContext ?: activity
+        CoroutineScope(Dispatchers.Main).launch {
+            val downloads = withContext(Dispatchers.IO) { DownloadLibrary.list(context) }
+            if (downloads.isEmpty()) {
                 AlertDialog.Builder(activity)
                     .setTitle("No hay descargas")
                     .setMessage("No se ha encontrado ningun video descargado en el telefono.")
                     .setPositiveButton("Cerrar", null)
                     .show()
-                return@ensurePermission
+                return@launch
             }
-            val labels = videos.map { video ->
-                "${video.name} (${video.file.length() / 1024 / 1024} MB)"
+            val labels = downloads.map { item ->
+                val size = if (item.size > 0) {
+                    " (${item.size / 1024 / 1024} MB)"
+                } else {
+                    ""
+                }
+                "${item.name}$size"
             }.toTypedArray()
             AlertDialog.Builder(activity)
                 .setTitle("Que video se reproduce en ${device.friendlyName}?")
                 .setItems(labels) { _, which ->
-                    castFile(activity, device, videos[which])
+                    val item = downloads[which]
+                    cast(
+                        activity = activity,
+                        device = device,
+                        source = PlaybackSource.Local(
+                            name = item.name,
+                            uri = item.media.uri,
+                            displayName = item.media.displayName,
+                            relativePath = item.relativePath,
+                            basePath = item.basePath,
+                            length = item.size,
+                            subtitle = item.subtitles,
+                        ),
+                        // Aqui el usuario ha elegido el video a mano: no se
+                        // sigue al reproductor (que estaria sonando otra cosa).
+                        follow = false,
+                    )
                 }
                 .setNegativeButton("Cancelar", null)
                 .show()
         }
     }
-
-    /** Envia un archivo descargado (servidor HTTP propio). */
-    private fun castFile(activity: Activity, device: UpnpDevice, video: VideoFiles.Video) {
-        val context = appContext ?: activity
-        val progress = AlertDialog.Builder(activity)
-            .setMessage("Transmitiendo ${video.name}...")
-            .setCancelable(false)
-            .create()
-        progress.show()
-        CoroutineScope(Dispatchers.Main).launch {
-            val result = withContext(Dispatchers.IO) {
-                val ip = NetworkUtils.localIpAddress(context)
-                if (ip == null) {
-                    "No se ha podido Averiguar la IP local del telefono"
-                } else {
-                    val base = server.start(ip, video.file, video.subtitles)
-                    if (base == null) {
-                        "No se pudo arrancar el servidor HTTP"
-                    } else {
-                        val media = server.url("/media.mp4")
-                        val subtitles = video.subtitles?.let { server.url("/subs.srt") }
-                        val ok = AvTransportClient.setUri(device, media, video.name, subtitles) &&
-                            AvTransportClient.play(device)
-                        if (ok) "Enviado: ${video.name}" else "El televisor no acepto la orden"
-                    }
-                }
-            }
-            progress.dismiss()
-            Toast.makeText(activity, result, Toast.LENGTH_LONG).show()
-        }
-    }
-
-    /**
-     * Pide los permisos de lectura de archivos si hacen falta (solo para la
-     * opcion de enviar una descarga).
-     */
-    private fun ensurePermission(activity: Activity, onGranted: () -> Unit) {
-        val permissions = requiredPermissions()
-        if (permissions.isEmpty()) {
-            onGranted()
-            return
-        }
-        val missing = permissions.filter { !isGranted(activity, it) }
-        if (missing.isEmpty()) {
-            onGranted()
-            return
-        }
-        activity.requestPermissions(missing.toTypedArray(), REQUEST_CODE)
-        handler.postDelayed({
-            val granted = missing.all { isGranted(activity, it) }
-            if (granted) onGranted() else {
-                Toast.makeText(
-                    activity,
-                    "Sin permiso para leer los videos descargados",
-                    Toast.LENGTH_LONG,
-                ).show()
-            }
-        }, 1_500L)
-    }
-
-    /** true si el permiso ya esta concedido. */
-    private fun isGranted(activity: Activity, permission: String): Boolean =
-        if (Build.VERSION.SDK_INT >= 23) {
-            activity.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
-        } else {
-            true
-        }
-
-    /** Permisos que hacen falta segun la version de Android. */
-    private fun requiredPermissions(): Array<String> = when {
-        Build.VERSION.SDK_INT >= 33 -> arrayOf("android.permission.READ_MEDIA_VIDEO")
-        Build.VERSION.SDK_INT >= 23 -> arrayOf("android.permission.READ_EXTERNAL_STORAGE")
-        else -> emptyArray()
-    }
-
-    private const val REQUEST_CODE = 4711
 }

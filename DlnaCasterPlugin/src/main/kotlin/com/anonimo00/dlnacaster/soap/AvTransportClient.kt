@@ -24,14 +24,17 @@ object AvTransportClient {
      * @param mediaUrl url http del video (la del servidor local).
      * @param title nombre del video.
      * @param subtitleUrl url del subtitulo (opcional).
+     * @param mimeType tipo real del contenido (el televisor lo usa para saber
+     *        que formato es: si no coincide, se niega a reproducirlo).
      */
     fun setUri(
         device: UpnpDevice,
         mediaUrl: String,
         title: String,
         subtitleUrl: String? = null,
+        mimeType: String = "video/mp4",
     ): Boolean {
-        val didl = didlLite(mediaUrl, title, subtitleUrl)
+        val didl = didlLite(mediaUrl, title, subtitleUrl, mimeType)
         val body = envelope(
             "SetAVTransportURI",
             "<InstanceID>0</InstanceID>" +
@@ -66,7 +69,12 @@ object AvTransportClient {
         )
 
     /** Metadatos DIDL-Lite que entiende el televisor. */
-    private fun didlLite(mediaUrl: String, title: String, subtitleUrl: String?): String {
+    private fun didlLite(
+        mediaUrl: String,
+        title: String,
+        subtitleUrl: String?,
+        mimeType: String,
+    ): String {
         val subtitles = subtitleUrl?.let {
             "<sec:captionInfoEx sec:type=\"srt\">${escape(it)}</sec:captionInfoEx>"
         }.orEmpty()
@@ -77,7 +85,7 @@ object AvTransportClient {
             "<item id=\"0\" parentID=\"0\" restricted=\"1\">" +
             "<dc:title>${escape(title)}</dc:title>" +
             "<upnp:class>object.item.videoItem</upnp:class>" +
-            "<res protocolInfo=\"http-get:*:video/mp4:*\">${escape(mediaUrl)}</res>" +
+            "<res protocolInfo=\"http-get:*:${escape(mimeType)}:*\">${escape(mediaUrl)}</res>" +
             subtitles +
             "</item>" +
             "</DIDL-Lite>"
