@@ -26,6 +26,13 @@ data class UpnpDevice(
     val modelName: String? = null,
     /** Direccion IP desde la que respondio. */
     val address: String? = null,
+    /**
+     * Cabecera `SERVER` del anuncio SSDP.
+     *
+     * Sirve para saber como hay que hablarle al dispositivo: el AllShare
+     * Server de Samsung solo atiende a su propio User-Agent.
+     */
+    val server: String? = null,
 )
 
 /**
@@ -47,6 +54,12 @@ object UpnpDescriptor {
     /** Tipo del servicio de control de reproduccion. */
     const val AV_TRANSPORT = "urn:schemas-upnp-org:service:AVTransport:1"
 
+    /** User-Agent generico (el que entienden casi todos los dispositivos). */
+    private const val GENERIC_AGENT = "Android/UPnP/1.0 CloudStream/1.0"
+
+    /** User-Agent del AllShare Server de Samsung. */
+    private const val SAMSUNG_AGENT = "Samsung UPnP Agent/1.0"
+
     /**
      * Rutas tipicas del descriptor XML en los televisores.
      *
@@ -54,8 +67,9 @@ object UpnpDescriptor {
      * MediaRenderer en `9197/dmr` y el receptor DIAL en `7678/nservice/`, que
      * es donde contesta, por ejemplo, un UN40T5290.
      */
-    private val COMMON_PATHS = listOf(
+    val COMMON_PATHS = listOf(
         "/dmr",
+        "/dmr/",
         "/nservice/",
         "/smp_7_",
         "/smp_11_",
@@ -76,42 +90,54 @@ object UpnpDescriptor {
      *
      * `9197` y `7678` son los de los televisores Samsung actuales; sin ellos
      * no se puede entrar ni con "Introducir IP" ni con el escaneo de la
-     * subred.
+     * subred. `8187` es el segundo puerto del AllShare Server de Samsung
+     * (mismo servidor que el 9197).
      */
-    private val COMMON_PORTS = listOf(9197, 7678, 7676, 8200, 8000, 8080, 8008, 80, 1400, 5000, 49153, 49154, 49152)
+    val COMMON_PORTS = listOf(
+        9197, 8187, 7678, 7676, 8200, 8000, 8080, 8008, 80, 1400, 5000,
+        49153, 49154, 49152,
+    )
 
     /** Descarga y analiza el descriptor de [location]. */
-    fun fetch(location: String, address: String? = null): UpnpDevice? {
+    fun fetch(location: String, address: String? = null, server: String? = null): UpnpDevice? {
         val xml = download(location) ?: return null
-        return parse(location, xml, address)
+        return parse(location, xml, address, server)
     }
 
     /**
      * Descarga y analiza el descriptor, devolviendo tambien el motivo si el
      * dispositivo se descarta (para poder explicar lo que hay en la red).
      */
-    fun inspect(location: String, address: String? = null): Inspection {
+    fun inspect(location: String, address: String? = null, server: String? = null): Inspection {
         val page = fetchPage(location)
         val xml = page.body
             ?: return Inspection(null, null, page.detail)
-        return inspect(location, xml, address)
+        return inspect(location, xml, address, server)
     }
 
     /**
      * Busca el descriptor de un televisor cuya ip se conoce, probando las
      * rutas y puertos habituales.
+     *
+     * **Es rapido a proposito:** los timeouts son cortos y no se reintenta cada
+     * ruta. Con timeouts largos (4 s por ruta y 15 rutas por puerto) esta
+     * funcion tardaba minutos con un televisor encendido, y el usuario
+     * veia la busqueda como "colgada".
      */
-    fun fetchFromIp(ip: String): UpnpDevice? {
+    fun fetchFromIp(ip: String, timeoutMs: Long = 8_000): UpnpDevice? {
         val host = ip.trim().removePrefix("http://").substringBefore('/').trimEnd('/')
         if (host.isEmpty()) return null
+        val deadline = System.currentTimeMillis() + timeoutMs
         for (port in COMMON_PORTS) {
+            if (System.currentTimeMillis() > deadline) break
             // Sin este avance rapidos se pierde un rato esperando a los
             // puertos cerrados (el puerto 80 de un router tarda 4 s en
             // decir que no).
             if (!portOpen(host, port)) continue
             for (path in COMMON_PATHS) {
+                if (System.currentTimeMillis() > deadline) break
                 val location = "http://$host:$port$path"
-                val xml = download(location, quiet = true) ?: continue
+                val xml = downloadXml(location, timeoutMs = 1_500) ?: continue
                 val device = parse(location, xml, host)
                 if (device != null) {
                     Log.d(TAG, "Descriptor encontrado en $location (${device.friendlyName})")
@@ -131,9 +157,32 @@ object UpnpDescriptor {
         }
     }.getOrDefault(false)
 
+    /**
+     * Descarga el descriptor probando los dos User-Agent.
+     *
+     * El AllShare Server de Samsung **filtra por User-Agent**: con el
+     * generico contesta HTTP 403 y el descriptor nunca se lee. Como el
+     *criptor se descarta por "no es un descriptor UPnP" (parece HTML), el
+     * televisor se pierde sin dar ningun aviso.
+     *
+     * Se prueba primero el generico (que es el que entienden el resto de
+     * dispositivos) y, si no sale nada, el de Samsung.
+     */
+    fun downloadXml(location: String, timeoutMs: Int = 2_500): String? {
+        for (agent in listOf(GENERIC_AGENT, SAMSUNG_AGENT)) {
+            val page = fetchOnce(location, quiet = true, timeoutMs = timeoutMs, userAgent = agent)
+            if (!page.body.isNullOrBlank()) return page.body
+        }
+        return null
+    }
+
     /** Analiza un descriptor ya descargado. */
-    fun parse(location: String, xml: String, address: String? = null): UpnpDevice? =
-        inspect(location, xml, address).device
+    fun parse(
+        location: String,
+        xml: String,
+        address: String? = null,
+        server: String? = null,
+    ): UpnpDevice? = inspect(location, xml, address, server).device
 
     /**
      * Resultado de analizar un descriptor: o el dispositivo, o el motivo por
@@ -148,8 +197,18 @@ object UpnpDescriptor {
         val reason: String? = null,
     )
 
-    /** Analiza un descriptor devuelveiendo tambien el motivo si se descarta. */
-    fun inspect(location: String, xml: String, address: String? = null): Inspection {
+    /**
+     * Analiza un descriptor devuelveiendo tambien el motivo si se descarta.
+     *
+     * @param server cabecera `SERVER` del anuncio SSDP (para saber como
+     *        hay que hablarle al dispositivo).
+     */
+    fun inspect(
+        location: String,
+        xml: String,
+        address: String? = null,
+        server: String? = null,
+    ): Inspection {
         // Un descriptor UPnP es un XML con <root><device>. Si no lo es (por
         // ejemplo, la pagina de administracion de un router), se descarta.
         if (!isUpnpDescriptor(xml)) {
@@ -191,6 +250,7 @@ object UpnpDescriptor {
             manufacturer = document.select("manufacturer").firstOrNull()?.text()?.trim(),
             modelName = document.select("modelName").firstOrNull()?.text()?.trim(),
             address = address,
+            server = server,
         )
         return Inspection(device, null, null)
     }
@@ -221,6 +281,9 @@ object UpnpDescriptor {
      * router) contesta con un HTML de error y hay que descartarlo.
      */
     private fun guessControlUrl(location: String): String? {
+        // La base es el esquema + host + puerto: el descriptor del Samsung
+        // esta en `http://ip:9197/dmr` y su controlURL es
+        // `/upnp/control/AVTransport1` (en el mismo puerto).
         val base = location.substringBeforeLast('/')
         val candidates = listOf(
             "$base/ctl/AVTransport",
@@ -241,11 +304,11 @@ object UpnpDescriptor {
      *
      * La ruta de los Samsung actuales es `9197/upnp/control/AVTransport1`.
      */
-    fun guessDevice(ip: String, name: String? = null): UpnpDevice? {
+    fun guessDevice(ip: String, name: String? = null, server: String? = null): UpnpDevice? {
         val host = ip.trim().removePrefix("http://").substringBefore('/').trimEnd('/')
         if (host.isEmpty()) return null
         val candidates = mutableListOf<String>()
-        for (port in listOf(9197, 7676, 8000, 8080, 8200, 8008, 1400)) {
+        for (port in listOf(9197, 8187, 7676, 8200, 8000, 8080, 8008, 1400)) {
             val base = "http://$host:$port"
             candidates += "$base/upnp/control/AVTransport1"
             candidates += "$base/ctl/AVTransport"
@@ -259,6 +322,7 @@ object UpnpDescriptor {
             location = "guess://$host",
             controlUrl = control,
             address = host,
+            server = server,
         )
     }
 
@@ -267,11 +331,15 @@ object UpnpDescriptor {
         return runCatching {
             val connection = (URL(candidate).openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 1_200
-                readTimeout = 1_200
+                connectTimeout = 2_500
+                readTimeout = 2_500
                 doOutput = true
                 setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"")
-                setRequestProperty("SOAPACTION", "$AV_TRANSPORT#GetTransportInfo")
+                // Entre comillas: SOAP 1.1 obliga a ello y el SDK de Samsung
+                // responde 500 si va sin ellas.
+                setRequestProperty("SOAPACTION", "\"$AV_TRANSPORT#GetTransportInfo\"")
+                // El AllShare Server de Samsung solo atiende a su User-Agent.
+                setRequestProperty("User-Agent", SAMSUNG_AGENT)
             }
             try {
                 connection.outputStream.use { it.write(ByteArray(0)) }
@@ -307,40 +375,59 @@ object UpnpDescriptor {
     )
 
     /** Descarga el XML del descriptor. */
-    private fun download(location: String, quiet: Boolean = false): String? =
-        fetchPage(location, quiet).body
+    private fun download(
+        location: String,
+        quiet: Boolean = false,
+        timeoutMs: Int = 4_000,
+        attempts: Int = 2,
+    ): String? = fetchPage(location, quiet, timeoutMs, attempts).body
 
     /**
-     * Descarga el descriptor con un reintento.
+     * Descarga el descriptor, con reintento y con dos User-Agent.
      *
-     * Algunos televisores (sobre todo si acaban de despertar) contestan la
-     * primera vez con el cuerpo vacio o cierran la conexion en seco: se vuelve
-     * a pedir antes de darlo por perdido.
+     *  - **Reintento:** algunos televisores (sobre todo si acaban de
+     *    despertar) contestan la primera vez con el cuerpo vacio o cierran la
+     *    conexion en seco.
+     *  - **User-Agent:** el AllShare Server de Samsung filtra por User-Agent y
+     *    con el de Android no contesta al descriptor. Se prueba primero el
+     *    generico (que es el que entiende el resto de dispositivos) y, si no
+     *    sale nada, el de Samsung.
      */
-    private fun fetchPage(location: String, quiet: Boolean = false): Page {
+    private fun fetchPage(
+        location: String,
+        quiet: Boolean = false,
+        timeoutMs: Int = 4_000,
+        attempts: Int = 2,
+    ): Page {
         var last = Page(null, "no se pudo descargar el descriptor")
-        for (attempt in 0 until 2) {
-            last = fetchOnce(location, quiet)
+        for (attempt in 0 until attempts.coerceAtLeast(1)) {
+            val agent = if (attempt == 0) GENERIC_AGENT else SAMSUNG_AGENT
+            last = fetchOnce(location, quiet, timeoutMs, agent)
             if (!last.body.isNullOrBlank()) return last
-            if (attempt == 0) runCatching { Thread.sleep(300) }
         }
         return last
     }
 
     /** Una sola peticion GET al descriptor. */
-    private fun fetchOnce(location: String, quiet: Boolean = false): Page = runCatching {
+    private fun fetchOnce(
+        location: String,
+        quiet: Boolean,
+        timeoutMs: Int,
+        userAgent: String,
+    ): Page = runCatching {
         // Proxy.NO_PROXY: si CloudStream tiene un proxy configurado, las
         // peticiones a la red local (el televisor) no deben pasar por el:
         // el proxy no ve 192.168.x.x y devuelve una pagina de error que el
         // descriptor se descarta por "no es un descriptor UPnP".
         val connection = (URL(location).openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
-            connectTimeout = 4_000
-            readTimeout = 4_000
+            connectTimeout = timeoutMs
+            readTimeout = timeoutMs
             requestMethod = "GET"
             // Se pide sin compresion: si el televisor responde gzip y el
             // sistema no lo descomprime solo, el XML llega en binario y el
             // descriptor se descartaria por "no es un descriptor UPnP".
             setRequestProperty("Accept-Encoding", "identity")
+            setRequestProperty("User-Agent", userAgent)
         }
         try {
             val code = connection.responseCode

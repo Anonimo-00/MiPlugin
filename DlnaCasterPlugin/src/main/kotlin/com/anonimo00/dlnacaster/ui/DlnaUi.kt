@@ -67,7 +67,7 @@ object DlnaUi {
      * saber de un vistazo si el movil esta corriendo la ultima version o una
      * anterior (el texto del dialogo cambia entre versiones).
      */
-    private const val PLUGIN_VERSION = 11
+    private const val PLUGIN_VERSION = 12
 
     /** Contexto de la aplicacion (lo pone el plugin al cargar). */
     var appContext: Context? = null
@@ -119,6 +119,30 @@ object DlnaUi {
         val message: String,
         val url: String?,
     )
+
+    /**
+     * Muestra el resultado de enviar algo al televisor.
+     *
+     * Los aciertos van en un `Toast` (no interrumpen), pero los fallos se
+     * muestran en un dialogo: el `Toast` se corta a mitad de frase y no se
+     * llega a leer el motivo exacto del rechazo.
+     */
+    private fun showSendResult(activity: Activity, result: SendResult) {
+        if (result.ok) {
+            Toast.makeText(activity, result.message, Toast.LENGTH_LONG).show()
+            return
+        }
+        Log.w(TAG, "Fallo al enviar al televisor: ${result.message}")
+        runCatching {
+            AlertDialog.Builder(activity)
+                .setTitle("El televisor no ha aceptado la orden")
+                .setMessage(result.message)
+                .setPositiveButton("Cerrar", null)
+                .show()
+        }.onFailure {
+            Toast.makeText(activity, result.message, Toast.LENGTH_LONG).show()
+        }
+    }
 
     /** Se llama al cargar el plugin: arranca el sondeo. */
     fun onPluginLoaded(app: Context) {
@@ -212,7 +236,7 @@ object DlnaUi {
                         Toast.LENGTH_LONG,
                     ).show()
                 } else {
-                    Toast.makeText(activity, result.message, Toast.LENGTH_LONG).show()
+                    showSendResult(activity, result)
                 }
             }
         }
@@ -439,7 +463,7 @@ object DlnaUi {
         // donde entra un Samsung: su MediaRenderer esta en 9197/dmr).
         val fallback = HashMap<String, UpnpDevice?>()
         val fromSsdp = result.responses.mapNotNull { response ->
-            val inspection = UpnpDescriptor.inspect(response.location, response.address)
+            val inspection = UpnpDescriptor.inspect(response.location, response.address, response.server)
             val device = inspection.device ?: run {
                 val ip = response.address
                 if (ip.isNullOrBlank()) {
@@ -447,7 +471,11 @@ object DlnaUi {
                 } else {
                     if (!fallback.containsKey(ip)) {
                         fallback[ip] = UpnpDescriptor.fetchFromIp(ip)
-                            ?: UpnpDescriptor.guessDevice(ip, hintFromServer(response.server))
+                            ?: UpnpDescriptor.guessDevice(
+                                ip,
+                                hintFromServer(response.server),
+                                response.server,
+                            )
                     }
                     fallback[ip]
                 }
@@ -478,6 +506,9 @@ object DlnaUi {
         server.contains("Samsung", ignoreCase = true) -> "Televisor Samsung"
         server.contains("LG", ignoreCase = true) -> "Televisor LG"
         server.contains("Philips", ignoreCase = true) -> "Televisor Philips"
+        server.contains("Sony", ignoreCase = true) -> "Televisor Sony"
+        server.contains("Roku", ignoreCase = true) -> "Roku"
+        server.contains("Apple", ignoreCase = true) -> "Apple TV"
         else -> null
     }
 
@@ -562,7 +593,7 @@ object DlnaUi {
         CoroutineScope(Dispatchers.Main).launch {
             val device = withContext(Dispatchers.IO) {
                 val response = SsdpDiscovery.queryHost(ip)
-                (response?.let { UpnpDescriptor.fetch(it.location, ip) }
+                (response?.let { UpnpDescriptor.fetch(it.location, ip, it.server) }
                     ?: UpnpDescriptor.fetchFromIp(ip))
                     // Ni siquiera el descriptor: se prueba con una orden SOAP
                     // directa a las rutas de control habituales.
@@ -642,7 +673,7 @@ object DlnaUi {
         CoroutineScope(Dispatchers.Main).launch {
             val result = withContext(Dispatchers.IO) { send(context, device, source) }
             progress.dismiss()
-            Toast.makeText(activity, result.message, Toast.LENGTH_LONG).show()
+            showSendResult(activity, result)
             if (result.ok) {
                 session = Session(
                     device = device,
@@ -673,11 +704,14 @@ object DlnaUi {
         is PlaybackSource.Network -> {
             val mime = LocalMedia.mimeTypeOfUrl(source.url)
             val set = AvTransportClient.setUri(device, source.url, source.name, null, mime)
-            val ok = set.ok && AvTransportClient.play(device).ok
+            val play = if (set.ok) AvTransportClient.play(device) else set
+            val ok = set.ok && play.ok
             SendResult(
                 ok = ok,
                 message = if (ok) {
-                    "Enviado a ${device.friendlyName}: ${source.name}"
+                    "Enviado a ${device.friendlyName}: ${source.name}\n" +
+                        "Si en la tele aparece un aviso para permitir la conexion, " +
+                        "aceptalo."
                 } else {
                     "El televisor no acepto la orden (${set.explain()})"
                 },
@@ -686,7 +720,6 @@ object DlnaUi {
         }
         is PlaybackSource.Local -> sendLocal(context, device, source)
     }
-
     /** Publica la descarga en el servidor local y la manda al televisor. */
     private fun sendLocal(
         context: Context,
@@ -715,12 +748,15 @@ object DlnaUi {
             subtitleUrl = subtitleUrl,
             mimeType = media.mimeType,
         )
-        val ok = set.ok && AvTransportClient.play(device).ok
+        val play = if (set.ok) AvTransportClient.play(device) else set
+        val ok = set.ok && play.ok
         Log.d(TAG, "Enviado al TV: $mediaUrl (${media.mimeType})")
         return SendResult(
             ok = ok,
             message = if (ok) {
-                "Enviado a ${device.friendlyName}: ${source.name}"
+                "Enviado a ${device.friendlyName}: ${source.name}\n" +
+                    "Si en la tele aparece un aviso para permitir la conexion, " +
+                    "aceptalo."
             } else {
                 "El televisor no acepto la orden (${set.explain()})"
             },

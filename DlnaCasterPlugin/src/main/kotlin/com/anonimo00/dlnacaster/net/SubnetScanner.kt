@@ -4,10 +4,8 @@ import android.content.Context
 import android.util.Log
 import com.anonimo00.dlnacaster.upnp.UpnpDescriptor
 import com.anonimo00.dlnacaster.upnp.UpnpDevice
-import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.net.URL
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -31,11 +29,16 @@ object SubnetScanner {
      * ejemplo el UN40T5290): sin ellos la subred nunca devuelve nada aunque
      * el televisor este encendido.
      */
-    private val PORTS = intArrayOf(9197, 7678, 7676, 8200, 8000, 8080, 8008, 80)
+    private val PORTS = intArrayOf(9197, 8187, 7678, 7676, 8200, 8000, 8080, 8008, 80)
 
-    /** Rutas donde suele estar el descriptor. */
+    /**
+     * Rutas donde suele estar el descriptor.
+     *
+     * Las de Samsung van primero: su MediaRenderer esta en `9197/dmr`.
+     */
     private val PATHS = arrayOf(
         "/dmr",
+        "/dmr/",
         "/nservice/",
         "/smp_7_",
         "/rootDesc.xml",
@@ -86,7 +89,9 @@ object SubnetScanner {
             if (!isOpen(host, port)) continue
             for (path in PATHS) {
                 val location = "http://$host:$port$path"
-                val xml = download(location) ?: continue
+                // `downloadXml` prueba los dos User-Agent: el AllShare Server de
+                // Samsung contesta 403 si no ve el suyo.
+                val xml = UpnpDescriptor.downloadXml(location, timeoutMs = 1_200) ?: continue
                 val device = UpnpDescriptor.parse(location, xml, host)
                 if (device != null) return device
             }
@@ -101,19 +106,4 @@ object SubnetScanner {
             true
         }
     }.getOrDefault(false)
-
-    /** Descarga el descriptor (con timeouts cortos). */
-    private fun download(location: String): String? = runCatching {
-        val connection = (URL(location).openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
-            connectTimeout = 1_200
-            readTimeout = 1_200
-            requestMethod = "GET"
-        }
-        try {
-            if (connection.responseCode !in 200..299) return null
-            connection.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
-        } finally {
-            connection.disconnect()
-        }
-    }.getOrNull()
 }

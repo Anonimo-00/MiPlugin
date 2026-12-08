@@ -32,16 +32,56 @@ object AvTransportClient {
         val detail: String,
     ) {
         /** Descripcion corta del fallo, para mostrar al usuario. */
-        fun explain(): String = when {
-            ok -> "ok"
-            code == 401 || code == 403 ->
-                "el televisor pide autorizacion (HTTP $code)"
-            code == 404 -> "el televisor no encuentra el servicio (HTTP 404)"
-            code == 500 -> "el televisor ha rechazado la orden (HTTP 500)"
-            code == 0 -> "no se ha podido contactar con el televisor"
-            else -> "HTTP $code"
+        fun explain(): String {
+            if (ok) return "ok"
+            // El televisor suele decir el motivo dentro del sobre SOAP con un
+            // codigo UPnP (`<errorCode>501</errorCode>`): se muestra ese en
+            // lugar de un generico "ha rechazado la orden".
+            val upnp = upnpError()
+            if (upnp != null) return upnp
+            return when (code) {
+                401, 403 -> "el televisor pide autorizacion (HTTP $code)"
+                404 -> "el televisor no encuentra el servicio (HTTP 404)"
+                500 -> "el televisor ha rechazado la orden (HTTP 500)"
+                0 -> "no se ha podido contactar con el televisor"
+                else -> "HTTP $code"
+            }
+        }
+
+        /** Codigo y motivo UPnP si el televisor lo ha mandado. */
+        private fun upnpError(): String? {
+            val codeValue = Regex("<errorCode>\\s*(\\d+)\\s*</errorCode>")
+                .find(detail)?.groupValues?.get(1) ?: return null
+            val description = Regex("<errorDescription>\\s*([^<]+?)\\s*</errorDescription>")
+                .find(detail)?.groupValues?.get(1).orEmpty()
+            return if (description.isEmpty()) {
+                "error UPnP $codeValue"
+            } else {
+                "$description (error UPnP $codeValue)"
+            }
         }
     }
+
+    /**
+     * Errores de UPnP traducidos al castellano.
+     *
+     * El 716 ("Resource not found") es el mas habitual cuando el
+     * televisor no consigue abrir el video, y el 701 ("Transition not
+     * available") cuando se le pide reproducir antes de tiempo.
+     */
+    private val UPnP_ERRORS = mapOf(
+        401 to "el televisor no reconoce la accion",
+        402 to "el televisor no ha entendido la orden",
+        501 to "el televisor no admite esa accion",
+        600 to "el contenido no es valido para el televisor",
+        701 to "el televisor todavia no puede reproducir",
+        702 to "el canal de reproducecion esta ocupado",
+        703 to "el contenido no se puede reproducir",
+        704 to "el contenido no se puede reproducir en este formato",
+        705 to "la direccion del contenido no es valida",
+        716 to "el televisor no encuentra el video",
+        718 to "la instancia de reproduccion no existe",
+    )
 
     /**
      * Pone en cola un video (SetAVTransportURI).
@@ -70,9 +110,27 @@ object AvTransportClient {
         return send(device, "SetAVTransportURI", body)
     }
 
-    /** Empieza la reproduccion. */
-    fun play(device: UpnpDevice): Result =
-        send(device, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>")
+    /**
+     * Empieza la reproduccion.
+     *
+     * Se reintenta una vez: algunos televisores (el Samsung Tizen entre
+     * ellos) responden "701 Transition not available" si se les pide
+     * reproducir nada mas que han recibido la URL, y al segundo intento ya
+     * estan listos.
+     */
+    fun play(device: UpnpDevice): Result {
+        val first = send(device, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>")
+        if (first.ok) return first
+        // Solo tiene sentido reintentar si el problema es de estado (701) o
+        // si el Content-Type de la respuesta no ha podido leerse.
+        if (first.code == 500 && first.detail.contains("701")) {
+            runCatching { Thread.sleep(700) }
+            val second = send(device, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>")
+            if (second.ok) return second
+            return second
+        }
+        return first
+    }
 
     /** Pausa la reproduccion. */
     fun pause(device: UpnpDevice): Result =
@@ -137,7 +195,12 @@ object AvTransportClient {
             readTimeout = 8_000
             doOutput = true
             setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"")
-            setRequestProperty("SOAPACTION", "$SERVICE#$action")
+            // La cabecera SOAPACTION tiene que ir entre comillas dobles
+            // (SOAP 1.1, seccion 6.1): sin ellas el SDK de Samsung responde
+            // HTTP 500 sin llegar siquiera a leer la orden, y por eso no
+            // aparece en la tele el aviso de "permitir o negar" la conexion.
+            setRequestProperty("SOAPACTION", "\"$SERVICE#$action\"")
+            setRequestProperty("User-Agent", userAgentOf(device))
             setRequestProperty("Connection", "close")
         }
         try {
@@ -158,6 +221,21 @@ object AvTransportClient {
     }.onFailure {
         Log.w(TAG, "Fallo la orden SOAP $action: ${it.message}")
     }.getOrElse { Result(false, 0, it.message.orEmpty()) }
+
+    /**
+     * User-Agent que se manda al televisor.
+     *
+     * Los televisores Samsung (AllShare Server) ignoran las peticiones cuyo
+     * User-Agent no sea uno de los suyos: contestan HTTP 500 a cualquier
+     * orden y el aviso de "aceptar conexion" no aparece nunca en la pantalla.
+     */
+    private fun userAgentOf(device: UpnpDevice): String {
+        val isSamsung = device.manufacturer?.contains("Samsung", ignoreCase = true) == true ||
+            device.modelName?.contains("Samsung", ignoreCase = true) == true ||
+            device.friendlyName.contains("Samsung", ignoreCase = true) ||
+            device.server?.contains("Samsung", ignoreCase = true) == true
+        return if (isSamsung) "Samsung UPnP Agent/1.0" else "Android/UPnP/1.0 CloudStream/1.0"
+    }
 
     /** Escapa los caracteres especiales de XML. */
     private fun escape(value: String): String {
