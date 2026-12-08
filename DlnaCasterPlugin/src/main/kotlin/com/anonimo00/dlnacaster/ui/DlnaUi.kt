@@ -60,6 +60,15 @@ object DlnaUi {
 
     private const val TAG = "DlnaCaster"
 
+    /**
+     * Version del plugin, para mostrarla en el dialogo de diagnostico.
+     *
+     * Hay que subirla a mano junto con la de `build.gradle.kts`: sirve para
+     * saber de un vistazo si el movil esta corriendo la ultima version o una
+     * anterior (el texto del dialogo cambia entre versiones).
+     */
+    private const val PLUGIN_VERSION = 11
+
     /** Contexto de la aplicacion (lo pone el plugin al cargar). */
     var appContext: Context? = null
 
@@ -460,6 +469,7 @@ object DlnaUi {
             targets = result.targets,
             subnetScanned = fromSubnet.isEmpty(),
             rejected = rejected,
+            locations = result.responses.map { "${it.address} -> ${it.location}" }.distinct(),
         )
     }
 
@@ -479,6 +489,8 @@ object DlnaUi {
         val subnetScanned: Boolean,
         /** Descriptores encontrados pero descartados (no son TVs). */
         val rejected: List<String>,
+        /** Cada respuesta SSDP con su url del descriptor. */
+        val locations: List<String>,
     )
 
     /** Dialogo cuando no se ha encontrado ningun televisor. */
@@ -487,13 +499,18 @@ object DlnaUi {
         val ip = NetworkUtils.localIpAddress(appContext ?: activity)
         val message = buildString {
             append("No se ha encontrado ningun televisor.\n\n")
+            append("Plugin DLNA: v$PLUGIN_VERSION\n")
             append("Paquetes SSDP recibidos: ${info.packets}\n")
             if (!info.targets.isEmpty()) append("Buscado en: ${info.targets.joinToString(", ")}\n")
             if (info.subnetScanned) append("Subred local revisada: sin descriptores\n")
             append("Wi-Fi del movil: ${if (wifi) "conectado" else "NO conectado"}\n")
             if (ip != null) append("IP del movil: $ip\n")
+            if (info.locations.isNotEmpty()) {
+                append("\nRespuestas SSDP (ip -> url del descriptor):\n")
+                info.locations.take(5).forEach { append("- $it\n") }
+            }
             if (info.rejected.isNotEmpty()) {
-                append("\nDispositivos encontrados pero sin DLNA (descartados):\n")
+                append("\nDescartados (con el motivo):\n")
                 info.rejected.take(5).forEach { append("- $it\n") }
             }
             append("\nEl televisor tiene que estar encendido y en la misma red Wi-Fi.")
