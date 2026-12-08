@@ -38,6 +38,7 @@ class DlnaCasterPlugin : Plugin() {
 
     override fun load(context: Context) {
         val app = context.applicationContext
+        android.util.Log.i("DlnaCaster", "Plugin cargado (${app.javaClass.name})")
         DlnaUi.appContext = app
         val callbacks = object : Application.ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
@@ -47,6 +48,7 @@ class DlnaCasterPlugin : Plugin() {
             override fun onActivityResumed(activity: Activity) {
                 // La pantalla de descargas puede montarse despues, asi que se
                 // comprueba tambien cuando la activity se vuelve a pintar.
+                android.util.Log.i("DlnaCaster", "onActivityResumed: ${activity.javaClass.name}")
                 DlnaUi.onResume(activity)
             }
 

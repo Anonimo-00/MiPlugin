@@ -14,6 +14,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -146,17 +147,35 @@ object DlnaUi {
                 ?: return
             if (root.findViewWithTag<View>(BUTTON_TAG) != null) return
             // Solo si hay un reproductor en pantalla.
-            val playerView = findPlayerView(root) ?: return
+            val playerView = findPlayerView(root) ?: run {
+                Log.d(TAG, "placeButton: sin PlayerView en ${activity.javaClass.simpleName}")
+                return
+            }
+            Log.d(TAG, "placeButton: PlayerView = ${playerView.javaClass.name}")
             val sibling = findControlButton(root, activity)
-            val container = (sibling?.parent as? ViewGroup)
-                ?: findScrollRow(root, activity)
-                ?: (playerView.parent as? ViewGroup)
-                ?: return
+            val row = sibling?.parent as? ViewGroup
             val button = buildButton(activity, sibling)
-            // Se mete al principio de la fila: la fila esta dentro de un
-            // HorizontalScrollView y al final queda fuera de la pantalla.
-            container.addView(button, 0, buttonParams(sibling, activity))
-            Log.d(TAG, "Boton de DLNA anadido al reproductor (${container.javaClass.name})")
+            if (row != null) {
+                // Se mete al principio de la fila: la fila esta dentro de un
+                // HorizontalScrollView y al final queda fuera de la pantalla.
+                row.addView(button, 0, buttonParams(sibling, activity))
+                Log.d(TAG, "Boton de DLNA anadido a la fila ${row.javaClass.name}")
+            } else if (playerView is ViewGroup) {
+                // Respaldo: dentro del propio PlayerView, en la esquina
+                // superior derecha (no tapa los controles de abajo).
+                val params = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.END,
+                ).apply {
+                    topMargin = dp(activity, 12)
+                    marginEnd = dp(activity, 12)
+                }
+                playerView.addView(button, params)
+                Log.d(TAG, "Boton de DLNA anadido dentro del PlayerView")
+            } else {
+                Log.d(TAG, "placeButton: no se ha encontrado donde colocar el boton")
+            }
         }.onFailure {
             Log.w(TAG, "No se pudo anadir el boton de DLNA: ${it.message}")
         }
