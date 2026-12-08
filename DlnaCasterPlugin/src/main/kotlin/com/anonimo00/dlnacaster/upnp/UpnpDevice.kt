@@ -162,7 +162,7 @@ object UpnpDescriptor {
      *
      * El AllShare Server de Samsung **filtra por User-Agent**: con el
      * generico contesta HTTP 403 y el descriptor nunca se lee. Como el
-     *criptor se descarta por "no es un descriptor UPnP" (parece HTML), el
+     * descriptor se descarta por "no es un descriptor UPnP" (parece HTML), el
      * televisor se pierde sin dar ningun aviso.
      *
      * Se prueba primero el generico (que es el que entienden el resto de
