@@ -40,6 +40,9 @@ class DlnaCasterPlugin : Plugin() {
         val app = context.applicationContext
         android.util.Log.i("DlnaCaster", "Plugin cargado (${app.javaClass.name})")
         DlnaUi.appContext = app
+        // El plugin puede cargarse cuando la app ya esta abierta: se arranca
+        // el sondeo aqui para no depender de onActivityResumed.
+        DlnaUi.onPluginLoaded(app)
         val callbacks = object : Application.ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
 

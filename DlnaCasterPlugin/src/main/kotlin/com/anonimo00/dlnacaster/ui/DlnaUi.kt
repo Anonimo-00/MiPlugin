@@ -80,18 +80,50 @@ object DlnaUi {
         var lastName: String,
     )
 
-    /** Se llama al volver a primer plano. */
-    fun onResume(activity: Activity) {
-        watched = WeakReference(activity)
-        placeButton(activity)
+    /** Se llama al cargar el plugin: arranca el sondeo. */
+    fun onPluginLoaded(app: Context) {
+        appContext = app
         startPolling()
     }
 
-    /** Se llama al pausar la activity: se deja de sondear. */
+    /** Se llama al volver a primer plano. */
+    fun onResume(activity: Activity) {
+        watched = WeakReference(activity)
+        startPolling()
+    }
+
+    /** Se llama al pausar la activity. */
     fun onPause(activity: Activity) {
         if (watched?.get() === activity) {
-            polling = false
+            watched = null
         }
+    }
+
+    /**
+     * Activity actual.
+     *
+     * CloudStream guarda la activity activa en `CommonActivity`, asi que se
+     * usa esa (el plugin puede cargarse DESPUES de que la app ya esta
+     * abierta y entonces no llega ningun `onActivityResumed`).
+     */
+    private fun currentActivity(): Activity? {
+        val common = runCatching {
+            val clazz = Class.forName("com.lagradost.cloudstream3.CommonActivity")
+            val instance = clazz.getField("INSTANCE").get(null)
+            clazz.getMethod("getActivity").invoke(instance) as? Activity
+        }.getOrNull()
+        if (common != null && !common.isFinishing &&
+            (Build.VERSION.SDK_INT < 17 || !common.isDestroyed)
+        ) {
+            return common
+        }
+        val watchedActivity = watched?.get()
+        if (watchedActivity != null && !watchedActivity.isFinishing &&
+            (Build.VERSION.SDK_INT < 17 || !watchedActivity.isDestroyed)
+        ) {
+            return watchedActivity
+        }
+        return null
     }
 
     /** Sondeo: coloca el boton y vigila el enlace que se reproduce. */
@@ -103,15 +135,11 @@ object DlnaUi {
 
     private val pollRunnable = object : Runnable {
         override fun run() {
-            val activity = watched?.get()
-            if (activity == null || activity.isFinishing ||
-                (Build.VERSION.SDK_INT >= 23 && activity.isDestroyed)
-            ) {
-                polling = false
-                return
+            val activity = currentActivity()
+            if (activity != null) {
+                placeButton(activity)
+                followEpisode(activity)
             }
-            placeButton(activity)
-            followEpisode(activity)
             handler.postDelayed(this, 1_500)
         }
     }
