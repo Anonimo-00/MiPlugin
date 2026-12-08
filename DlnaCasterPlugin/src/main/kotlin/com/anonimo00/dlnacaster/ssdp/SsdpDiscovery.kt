@@ -26,6 +26,12 @@ import java.net.SocketTimeoutException
  *
  * Ademas se aceptan los avisos `NOTIFY` (que empiezan por
  * `NOTIFY * HTTP/1.1`) y no solo las respuestas `200 OK` del M-SEARCH.
+ *
+ * **Importante:** se pregunta con varios tipos de busqueda (ST). Muchos
+ * pudding (Chromecast, Android TV, coexistence de Android TV) solo contestan
+ * a `upnp:rootdevice` o a `ssdp:all`, y si solo se pregunta por
+ * `MediaRenderer:1` no contestan nunca. Aqui se pregunta por los tres y luego
+ * se filtra por el descriptor (el que tenga el servicio AVTransport).
  */
 object SsdpDiscovery {
 
@@ -33,6 +39,17 @@ object SsdpDiscovery {
 
     /** Tipo de busqueda: solo los botones que pueden reproducir video. */
     const val MEDIA_RENDERER = "urn:schemas-upnp-org:device:MediaRenderer:1"
+
+    /** Tipo de busqueda generico (responde casi todo). */
+    const val ROOT_DEVICE = "upnp:rootdevice"
+
+    /** Tipo de busqueda que lo contesta todo (muy ruidoso). */
+    const val ALL = "ssdp:all"
+
+    /**
+     * Tipos de busqueda que se preguntan (a la vez, no uno detras de otro).
+     */
+    private val SEARCH_TARGETS = listOf(MEDIA_RENDERER, ROOT_DEVICE, ALL)
 
     /** Respuesta de un dispositivo. */
     data class Response(
@@ -64,7 +81,7 @@ object SsdpDiscovery {
      *
      * @param timeoutMs tiempo que se espera a reunir las respuestas.
      */
-    fun discover(context: Context? = null, timeoutMs: Long = 8_000): Result {
+    fun discover(context: Context? = null, timeoutMs: Long = 5_000): Result {
         val lock = context?.let { NetworkUtils.MulticastLock(it) }
         lock?.acquire()
         val found = LinkedHashMap<String, Response>()
@@ -87,9 +104,13 @@ object SsdpDiscovery {
             while (System.currentTimeMillis() < deadline) {
                 val now = System.currentTimeMillis()
                 if (now >= nextSearch) {
-                    nextSearch = now + 1_500
+                    nextSearch = now + 2_000
                     for (socket in sockets) {
-                        for (target in targets) sendSearch(socket, target)
+                        for (target in targets) {
+                            for (searchTarget in SEARCH_TARGETS) {
+                                sendSearch(socket, target, searchTarget)
+                            }
+                        }
                     }
                 }
                 for (socket in sockets) {
@@ -106,7 +127,11 @@ object SsdpDiscovery {
                     val text = String(packet.data, 0, packet.length, Charsets.UTF_8)
                     val response = parse(text, packet.address?.hostAddress ?: "") ?: continue
                     found[response.location] = response
-                    Log.d(TAG, "SSDP ${if (response.notify) "NOTIFY" else "200"} de ${response.address}: ${response.location}")
+                    Log.d(
+                        TAG,
+                        "SSDP ${if (response.notify) "NOTIFY" else "200"} de ${response.address}" +
+                            " (${response.searchTarget}): ${response.location}",
+                    )
                 }
             }
         } catch (e: Exception) {
@@ -128,7 +153,6 @@ object SsdpDiscovery {
      * bloqueado y el usuario conoce la direccion del televisor).
      */
     fun queryHost(ip: String, timeoutMs: Long = 3_000): Response? {
-        val lock: NetworkUtils.MulticastLock? = null
         val socket = openSocket(0) ?: return null
         val found = mutableListOf<Response>()
         try {
@@ -139,7 +163,9 @@ object SsdpDiscovery {
                 val now = System.currentTimeMillis()
                 if (now >= nextSearch) {
                     nextSearch = now + 1_000
-                    sendSearch(socket, address, unicast = true)
+                    for (searchTarget in SEARCH_TARGETS) {
+                        sendSearch(socket, address, searchTarget, unicast = true)
+                    }
                 }
                 val buffer = ByteArray(16_384)
                 val packet = DatagramPacket(buffer, buffer.size)
@@ -160,19 +186,23 @@ object SsdpDiscovery {
             Log.w(TAG, "Fallo la consulta directa a $ip: ${e.message}")
         } finally {
             runCatching { socket.close() }
-            lock?.close()
         }
         return found.firstOrNull()
     }
 
     /** Envia el M-SEARCH. */
-    private fun sendSearch(socket: DatagramSocket, target: InetAddress, unicast: Boolean = false) {
+    private fun sendSearch(
+        socket: DatagramSocket,
+        target: InetAddress,
+        searchTarget: String,
+        unicast: Boolean = false,
+    ) {
         val request = buildString {
             append("M-SEARCH * HTTP/1.1\r\n")
             append("HOST: ${NetworkUtils.SSDP_ADDRESS.hostAddress}:${NetworkUtils.SSDP_PORT}\r\n")
             append("MAN: \"ssdp:discover\"\r\n")
-            append("MX: 2\r\n")
-            append("ST: $MEDIA_RENDERER\r\n")
+            append("MX: 1\r\n")
+            append("ST: $searchTarget\r\n")
             append("USER-AGENT: Android/UPnP/1.0 CloudStream/1.0\r\n")
             if (unicast) append("X-CLOUDSTREAM-TARGET: ${target.hostAddress}\r\n")
             append("\r\n")
@@ -180,7 +210,9 @@ object SsdpDiscovery {
         val bytes = request.toByteArray(Charsets.UTF_8)
         runCatching {
             socket.send(DatagramPacket(bytes, bytes.size, target, NetworkUtils.SSDP_PORT))
-        }.onFailure { Log.w(TAG, "No se pudo enviar el M-SEARCH a ${target.hostAddress}: ${it.message}") }
+        }.onFailure {
+            Log.w(TAG, "No se pudo enviar el M-SEARCH a ${target.hostAddress}: ${it.message}")
+        }
     }
 
     /** Abre un socket UDP (best effort). */
@@ -205,6 +237,9 @@ object SsdpDiscovery {
         val lines = text.split("\r\n", "\n")
         if (lines.isEmpty()) return null
         val first = lines[0].trim().uppercase()
+        // El propio M-SEARCH se recibe de vuelta (multicast en loopback): no
+        // es una respuesta de ningun dispositivo.
+        if (first.startsWith("M-SEARCH")) return null
         val isNotify = first.startsWith("NOTIFY")
         val isOk = first.contains("200")
         if (!isNotify && !isOk) return null

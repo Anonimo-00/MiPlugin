@@ -31,6 +31,8 @@ import com.anonimo00.dlnacaster.upnp.UpnpDevice
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -396,20 +398,7 @@ object DlnaUi {
         progress.show()
 
         CoroutineScope(Dispatchers.Main).launch {
-            val info = withContext(Dispatchers.IO) {
-                val discovery = SsdpDiscovery.discover(context, timeoutMs = 8_000)
-                var devices = discovery.responses.mapNotNull { response ->
-                    UpnpDescriptor.fetch(response.location, response.address)
-                }.distinctBy { it.udn.ifBlank { it.location } }
-                // Si el SSDP no devuelve nada, se barre la subred local: hay
-                // routers que filtran el multicast y el TV sigue contestando
-                // por HTTP.
-                val scanned = devices.isEmpty()
-                if (scanned) {
-                    devices = SubnetScanner.scan(context).distinctBy { it.udn.ifBlank { it.location } }
-                }
-                ScanInfo(devices, discovery.packets, discovery.targets, scanned)
-            }
+            val info = withContext(Dispatchers.IO) { search(context) }
             progress.dismiss()
             if (info.devices.isEmpty()) {
                 showNotFound(activity, info)
@@ -419,12 +408,77 @@ object DlnaUi {
         }
     }
 
+    /**
+     * Busca los televisores de la red.
+     *
+     * Se hacen las dos cosas **a la vez** (SSDP por multicast y barrido de la
+     * subred): antes se hacian en serie y se tardaba mas de 20 segundos.
+     * Ahora tardan lo que la mas lenta (unos 6 segundos).
+     */
+    private suspend fun search(context: Context): ScanInfo = coroutineScope {
+        val discovery = async(Dispatchers.IO) {
+            SsdpDiscovery.discover(context, timeoutMs = 5_000)
+        }
+        val scanned = async(Dispatchers.IO) {
+            SubnetScanner.scan(context, timeoutMs = 6_000)
+        }
+
+        val result = discovery.await()
+        val rejected = mutableListOf<String>()
+        // Si el descriptor de una IP que ha contestado al SSDP no se puede
+        // leer, se le vuelve a preguntar por las rutas tipicas (aqui es
+        // donde entra un Samsung: su MediaRenderer esta en 9197/dmr).
+        val fallback = HashMap<String, UpnpDevice?>()
+        val fromSsdp = result.responses.mapNotNull { response ->
+            val inspection = UpnpDescriptor.inspect(response.location, response.address)
+            val device = inspection.device ?: run {
+                val ip = response.address
+                if (ip.isNullOrBlank()) {
+                    null
+                } else {
+                    if (!fallback.containsKey(ip)) {
+                        fallback[ip] = UpnpDescriptor.fetchFromIp(ip)
+                            ?: UpnpDescriptor.guessDevice(ip, hintFromServer(response.server))
+                    }
+                    fallback[ip]
+                }
+            }
+            if (device == null) {
+                rejected +=
+                    "${inspection.rejectedName ?: response.address} (${inspection.reason})" +
+                        "\n     ${response.location}"
+            }
+            device
+        }.distinctBy { it.udn.ifBlank { it.location } }
+
+        val fromSubnet = scanned.await().distinctBy { it.udn.ifBlank { it.location } }
+
+        val devices = (fromSsdp + fromSubnet).distinctBy { it.udn.ifBlank { it.location } }
+        ScanInfo(
+            devices = devices,
+            packets = result.packets,
+            targets = result.targets,
+            subnetScanned = fromSubnet.isEmpty(),
+            rejected = rejected,
+        )
+    }
+
+    /** Nombre que se le puede poner al televisor solo con la cabecera SSDP. */
+    private fun hintFromServer(server: String): String? = when {
+        server.contains("Samsung", ignoreCase = true) -> "Televisor Samsung"
+        server.contains("LG", ignoreCase = true) -> "Televisor LG"
+        server.contains("Philips", ignoreCase = true) -> "Televisor Philips"
+        else -> null
+    }
+
     /** Datos del escaneo (para el dialogo de diagnostico). */
     private data class ScanInfo(
         val devices: List<UpnpDevice>,
         val packets: Int,
         val targets: List<String>,
         val subnetScanned: Boolean,
+        /** Descriptores encontrados pero descartados (no son TVs). */
+        val rejected: List<String>,
     )
 
     /** Dialogo cuando no se ha encontrado ningun televisor. */
@@ -438,8 +492,13 @@ object DlnaUi {
             if (info.subnetScanned) append("Subred local revisada: sin descriptores\n")
             append("Wi-Fi del movil: ${if (wifi) "conectado" else "NO conectado"}\n")
             if (ip != null) append("IP del movil: $ip\n")
-            append("\nSi el televisor esta encendido, prueba a buscar otra vez o a")
-            append("introducir su IP a mano.")
+            if (info.rejected.isNotEmpty()) {
+                append("\nDispositivos encontrados pero sin DLNA (descartados):\n")
+                info.rejected.take(5).forEach { append("- $it\n") }
+            }
+            append("\nEl televisor tiene que estar encendido y en la misma red Wi-Fi.")
+            append("\nSi sigue sin aparecer, introduce su IP a mano")
+            append(" (en la TV: Ajustes > General > Red > Estado de red).")
         }
         AlertDialog.Builder(activity)
             .setTitle("No se ha encontrado ningun televisor")
@@ -486,8 +545,11 @@ object DlnaUi {
         CoroutineScope(Dispatchers.Main).launch {
             val device = withContext(Dispatchers.IO) {
                 val response = SsdpDiscovery.queryHost(ip)
-                response?.let { UpnpDescriptor.fetch(it.location, ip) }
-                    ?: UpnpDescriptor.fetchFromIp(ip)
+                (response?.let { UpnpDescriptor.fetch(it.location, ip) }
+                    ?: UpnpDescriptor.fetchFromIp(ip))
+                    // Ni siquiera el descriptor: se prueba con una orden SOAP
+                    // directa a las rutas de control habituales.
+                    ?: UpnpDescriptor.guessDevice(ip)
             }
             progress.dismiss()
             if (device == null) {
@@ -593,14 +655,14 @@ object DlnaUi {
     ): SendResult = when (source) {
         is PlaybackSource.Network -> {
             val mime = LocalMedia.mimeTypeOfUrl(source.url)
-            val ok = AvTransportClient.setUri(device, source.url, source.name, null, mime) &&
-                AvTransportClient.play(device)
+            val set = AvTransportClient.setUri(device, source.url, source.name, null, mime)
+            val ok = set.ok && AvTransportClient.play(device).ok
             SendResult(
                 ok = ok,
                 message = if (ok) {
                     "Enviado a ${device.friendlyName}: ${source.name}"
                 } else {
-                    "El televisor no acepto la orden"
+                    "El televisor no acepto la orden (${set.explain()})"
                 },
                 url = source.url,
             )
@@ -629,20 +691,21 @@ object DlnaUi {
             ?: return SendResult(false, "No se pudo publicar el video en el servidor", null)
         val mediaUrl = server.url(published.mediaPath)
         val subtitleUrl = published.subtitlePath?.let { server.url(it) }
-        val ok = AvTransportClient.setUri(
+        val set = AvTransportClient.setUri(
             device = device,
             mediaUrl = mediaUrl,
             title = source.name,
             subtitleUrl = subtitleUrl,
             mimeType = media.mimeType,
-        ) && AvTransportClient.play(device)
+        )
+        val ok = set.ok && AvTransportClient.play(device).ok
         Log.d(TAG, "Enviado al TV: $mediaUrl (${media.mimeType})")
         return SendResult(
             ok = ok,
             message = if (ok) {
                 "Enviado a ${device.friendlyName}: ${source.name}"
             } else {
-                "El televisor no acepto la orden"
+                "El televisor no acepto la orden (${set.explain()})"
             },
             url = mediaUrl,
         )

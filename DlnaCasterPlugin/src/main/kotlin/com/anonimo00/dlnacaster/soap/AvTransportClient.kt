@@ -18,6 +18,32 @@ object AvTransportClient {
     private const val SERVICE = "urn:schemas-upnp-org:service:AVTransport:1"
 
     /**
+     * Resultado de una orden SOAP.
+     *
+     * Se guarda el codigo HTTP y un trozo de la respuesta, porque muchos
+     * televisores contestan con un error que explica el problema (por ejemplo
+     * `401 Unauthorized` si hay que autorizar el dispositivo) y asi se puede
+     * decir al usuario que ha pasado en lugar de un "no acepto la orden".
+     */
+    data class Result(
+        val ok: Boolean,
+        val code: Int,
+        /** Primeros caracteres de la respuesta (para diagnostico). */
+        val detail: String,
+    ) {
+        /** Descripcion corta del fallo, para mostrar al usuario. */
+        fun explain(): String = when {
+            ok -> "ok"
+            code == 401 || code == 403 ->
+                "el televisor pide autorizacion (HTTP $code)"
+            code == 404 -> "el televisor no encuentra el servicio (HTTP 404)"
+            code == 500 -> "el televisor ha rechazado la orden (HTTP 500)"
+            code == 0 -> "no se ha podido contactar con el televisor"
+            else -> "HTTP $code"
+        }
+    }
+
+    /**
      * Pone en cola un video (SetAVTransportURI).
      *
      * @param device televisor destino.
@@ -33,7 +59,7 @@ object AvTransportClient {
         title: String,
         subtitleUrl: String? = null,
         mimeType: String = "video/mp4",
-    ): Boolean {
+    ): Result {
         val didl = didlLite(mediaUrl, title, subtitleUrl, mimeType)
         val body = envelope(
             "SetAVTransportURI",
@@ -45,15 +71,15 @@ object AvTransportClient {
     }
 
     /** Empieza la reproduccion. */
-    fun play(device: UpnpDevice): Boolean =
+    fun play(device: UpnpDevice): Result =
         send(device, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>")
 
     /** Pausa la reproduccion. */
-    fun pause(device: UpnpDevice): Boolean =
+    fun pause(device: UpnpDevice): Result =
         send(device, "Pause", "<InstanceID>0</InstanceID>")
 
     /** Para la reproduccion. */
-    fun stop(device: UpnpDevice): Boolean =
+    fun stop(device: UpnpDevice): Result =
         send(device, "Stop", "<InstanceID>0</InstanceID>")
 
     /**
@@ -61,7 +87,7 @@ object AvTransportClient {
      *
      * @param target tiempo en formato `h:mm:ss` (o `mm:ss`).
      */
-    fun seek(device: UpnpDevice, target: String): Boolean =
+    fun seek(device: UpnpDevice, target: String): Result =
         send(
             device,
             "Seek",
@@ -102,8 +128,10 @@ object AvTransportClient {
             "</s:Envelope>"
 
     /** Envia la peticion SOAP al controlURL del televisor. */
-    private fun send(device: UpnpDevice, action: String, body: String): Boolean = runCatching {
-        val connection = (URL(device.controlUrl).openConnection() as HttpURLConnection).apply {
+    private fun send(device: UpnpDevice, action: String, body: String): Result = runCatching {
+        // Sin proxy: el televisor esta en la red local y un proxy configurado
+        // en la app no sabria llegar hasta el.
+        val connection = (URL(device.controlUrl).openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 8_000
             readTimeout = 8_000
@@ -123,13 +151,13 @@ object AvTransportClient {
             }.getOrDefault("")
             val ok = code in 200..299
             Log.d(TAG, "SOAP $action -> $code ${if (!ok) response.take(200) else ""}")
-            ok
+            Result(ok, code, response.take(400))
         } finally {
             connection.disconnect()
         }
     }.onFailure {
         Log.w(TAG, "Fallo la orden SOAP $action: ${it.message}")
-    }.getOrDefault(false)
+    }.getOrElse { Result(false, 0, it.message.orEmpty()) }
 
     /** Escapa los caracteres especiales de XML. */
     private fun escape(value: String): String {

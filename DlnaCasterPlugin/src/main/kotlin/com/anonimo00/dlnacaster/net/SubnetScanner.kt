@@ -24,22 +24,37 @@ object SubnetScanner {
 
     private const val TAG = "DlnaCaster"
 
-    /** Puertos donde suele estar el descriptor UPnP. */
-    private val PORTS = intArrayOf(8200, 8000, 8080, 80)
+    /**
+     * Puertos donde suele estar el descriptor UPnP.
+     *
+     * `9197` y `7678` son los de los televisores Samsung actuales (por
+     * ejemplo el UN40T5290): sin ellos la subred nunca devuelve nada aunque
+     * el televisor este encendido.
+     */
+    private val PORTS = intArrayOf(9197, 7678, 7676, 8200, 8000, 8080, 8008, 80)
 
     /** Rutas donde suele estar el descriptor. */
-    private val PATHS = arrayOf("/rootDesc.xml", "/description.xml", "/upnp/desc.xml", "/desc.xml")
+    private val PATHS = arrayOf(
+        "/dmr",
+        "/nservice/",
+        "/smp_7_",
+        "/rootDesc.xml",
+        "/description.xml",
+        "/upnp/desc.xml",
+        "/desc.xml",
+        "/ssdp/device-desc.xml",
+    )
 
     /**
      * Barre la subred del movil.
      *
      * @return los televisores con servicio AVTransport encontrados.
      */
-    fun scan(context: Context? = null, timeoutMs: Long = 12_000): List<UpnpDevice> {
+    fun scan(context: Context? = null, timeoutMs: Long = 6_000): List<UpnpDevice> {
         val localIp = NetworkUtils.localIpAddress(context) ?: return emptyList()
         val prefix = localIp.split(".").take(3).joinToString(".")
         val own = localIp.substringAfterLast(".").toIntOrNull() ?: return emptyList()
-        val pool = Executors.newFixedThreadPool(32)
+        val pool = Executors.newFixedThreadPool(48)
         val found = java.util.Collections.synchronizedList(mutableListOf<UpnpDevice>())
         val deadline = System.currentTimeMillis() + timeoutMs
         try {
@@ -89,7 +104,7 @@ object SubnetScanner {
 
     /** Descarga el descriptor (con timeouts cortos). */
     private fun download(location: String): String? = runCatching {
-        val connection = (URL(location).openConnection() as HttpURLConnection).apply {
+        val connection = (URL(location).openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
             connectTimeout = 1_200
             readTimeout = 1_200
             requestMethod = "GET"

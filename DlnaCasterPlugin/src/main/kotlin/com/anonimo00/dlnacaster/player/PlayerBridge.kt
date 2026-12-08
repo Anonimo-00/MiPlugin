@@ -37,23 +37,34 @@ object PlayerBridge {
 
     private const val TAG = "DlnaCaster"
 
+    /** Esquemas que apuntan a un archivo del propio movil. */
+    private val LOCAL_SCHEMES = setOf("file", "content")
+
     /**
      * Devuelve lo que se esta reproduciendo (null si no se puede saber).
      *
-     * El orden de comprobacion es importante: primero se mira la descarga
-     * local y despues el enlace de red, porque cuando se reproduce una
-     * descarga el enlace de red puede seguir siendo el de la ultima vez.
+     * Ojo: en el CS3IPlayer `currentLink` y `currentDownloadedFile` **no se
+     * limpian** el uno al otro, asi que los dos pueden estar puestos a la vez
+     * (por ejemplo, una descarga reproducida despues de un enlace de
+     * internet). Por eso la referencia es la URI que esta reproduciendo el
+     * ExoPlayer: si esa URI es local, es una descarga; si es de internet, es un
+     * enlace.
      */
     fun currentSource(activity: Activity): PlaybackSource? {
         val root = activity.window?.decorView?.findViewById<ViewGroup>(android.R.id.content)
             ?: return null
 
         val player = findCs3Player(root)
+        val playingUri = currentMediaUri(root)
+        val playingIsLocal = playingUri?.scheme?.lowercase() in LOCAL_SCHEMES
 
         if (player != null) {
             // 1) Descarga local (`currentDownloadedFile`).
-            readDownloadedFile(player)?.let { downloaded ->
-                val uri = resolveUri(activity, downloaded)
+            val downloaded = readDownloadedFile(player)
+            if (downloaded != null &&
+                (playingUri == null || playingIsLocal || downloaded.uri == playingUri)
+            ) {
+                val uri = resolveUri(activity, downloaded) ?: playingUri
                 if (uri != null) {
                     // El nombre del archivo (con extension) es lo que da el
                     // tipo MIME; el nombre del capitulo es lo que se muestra.
@@ -76,8 +87,10 @@ object PlayerBridge {
             }
 
             // 2) Enlace de internet (`currentLink`).
-            readCurrentLink(player)?.let { link ->
+            val link = readCurrentLink(player)
+            if (link != null && !playingIsLocal) {
                 val url = link.url?.takeIf { it.isNotBlank() }
+                    ?: playingUri?.toString()
                 if (url != null) {
                     val source = sourceOf(activity, url, link.name)
                     if (source != null) {
@@ -89,8 +102,8 @@ object PlayerBridge {
         }
 
         // 3) Respaldo: la URI que esta reproduciendo el ExoPlayer.
-        val uri = currentMediaUri(root) ?: return null
-        val source = sourceOf(activity, uri.toString(), null)
+        if (playingUri == null) return null
+        val source = sourceOf(activity, playingUri.toString(), null)
         if (source != null) Log.d(TAG, "Modo por la URI del ExoPlayer -> ${source.key}")
         return source
     }

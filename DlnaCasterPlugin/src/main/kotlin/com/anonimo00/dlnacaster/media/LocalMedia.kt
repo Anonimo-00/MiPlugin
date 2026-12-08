@@ -55,7 +55,14 @@ class LocalMedia(
             val file = File(path)
             if (!file.isFile) return null
             return runCatching {
-                FileInputStream(file).also { skipFully(it, offset) }
+                val stream = FileInputStream(file)
+                try {
+                    skipFully(stream, offset)
+                    stream
+                } catch (error: Throwable) {
+                    runCatching { stream.close() }
+                    throw error
+                }
             }.getOrNull()
         }
 
@@ -69,9 +76,12 @@ class LocalMedia(
                 val start = descriptor.startOffset
                 return runCatching {
                     if (offset > start) skipFully(stream, offset - start)
-                    stream
+                    // El descriptor hay que cerrarlo a mano: el stream no lo
+                    // hace (y si no, se quedan descriptores abiertos).
+                    CompositeInputStream(stream, descriptor)
                 }.getOrElse {
                     runCatching { stream.close() }
+                    runCatching { descriptor.close() }
                     null
                 }
             }
