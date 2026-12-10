@@ -186,10 +186,15 @@ internal object SoloLatinoWeb {
      * Se usa cuando el sitio dice que el navegador no es compatible: con el
      * user-agent de escritorio suele dejar pasar la pagina.
      */
-    internal fun useAlternativeUserAgent() {
+    internal suspend fun useAlternativeUserAgent() {
         alternativeUserAgent = true
         userAgent = DESKTOP_USER_AGENT
-        view?.settings?.userAgentString = DESKTOP_USER_AGENT
+        // El WebView solo se puede tocar desde el hilo principal: llamarlo
+        // desde el dispatcher de fondo lanza
+        // "A WebView method was called on thread 'DefaultDispatcher-worker-N'".
+        withContext(Dispatchers.Main) {
+            view?.settings?.userAgentString = DESKTOP_USER_AGENT
+        }
         // La pagina que hay cargada se sirvio con el user-agent viejo: hay que
         // cargarla otra vez, si no se volveria a leer la pagina rechazada.
         forceReload = true
