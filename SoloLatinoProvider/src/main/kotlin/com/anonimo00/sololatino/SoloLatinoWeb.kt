@@ -99,6 +99,23 @@ internal object SoloLatinoWeb {
 
     private val mutex = Mutex()
 
+    /**
+     * Cache de las paginas ya descargadas.
+     *
+     * El sitio bloquea (Cloudflare) cuando se le hacen muchas peticiones
+     * seguidas, asi que una pagina que ya se tiene no se vuelve a pedir.
+     */
+    private val cache = HashMap<String, Pair<Long, String>>()
+
+    /** Tiempo que una pagina guardada sirve de respuesta. */
+    private const val CACHE_TTL_MS = 3 * 60 * 1000L
+
+    /** Separacion minima entre dos peticiones al sitio. */
+    private const val MIN_GAP_MS = 900L
+
+    /** Momento de la ultima peticion hecha al sitio. */
+    private var lastRequestAt = 0L
+
     @Volatile
     private var context: Context? = null
 
@@ -136,6 +153,28 @@ internal object SoloLatinoWeb {
     private const val DESKTOP_USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
+
+    /**
+     * User-agents que se prueban, en orden.
+     *
+     * El primero es **exactamente** el que usa Brave en Android: el sitio
+     * acepta las peticiones de Brave y rechaza las del WebView, y lo que el
+     * servidor ve de diferente es el user-agent (el de Brave esta
+     * "congelado": no lleva "; wv", ni el modelo del telefono, ni la version
+     * real de Android).
+     *
+     * El del WebView ("; wv") lo rechaza el sitio con "Navegador no
+     * compatible", y uno de escritorio en un Android esTodavia mas
+     * sospechoso. Los otros dos son la reserva por si el primero deja de
+     * servir.
+     */
+    private val USER_AGENTS = listOf(
+        "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36",
+        "Mozilla/5.0 (Linux; Android 12; moto g52) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36",
+        DESKTOP_USER_AGENT,
+    )
 
     /**
      * User-agent que se usa en el navegador.
@@ -180,16 +219,37 @@ internal object SoloLatinoWeb {
     /** User-agent con el que se abre el navegador. */
     private fun currentUserAgent(): String {
         userAgent?.let { return it }
-        // Se usa **siempre** el user-agent de escritorio.
-        //
-        // El del WebView de Android lleva "; wv" y el sitio lo rechaza con
-        // "Navegador no compatible detectado" (pasaba en /doramas). Ademas,
-        // cambiar el user-agent con la pagina ya cargada obliga a recargar
-        // y deja el renderer de Chromium ocupado durante la comprobacion
-        // (la recarga se quedaba colgada y la peticion moria de tiempo).
-        // Ponerlo desde el principio evita las dos cosas.
-        userAgent = DESKTOP_USER_AGENT
-        return DESKTOP_USER_AGENT
+        // El de Brave: es el unico que el sitio acepta de verdad (ver
+        // USER_AGENTS).
+        userAgent = USER_AGENTS.first()
+        return userAgent!!
+    }
+
+    /**
+     * Cambia al siguiente user-agent de la lista.
+     *
+     * Se usa cuando el sitio rechaza al navegador embebido ("Abre SoloLatino
+     * en tu navegador"): lo que el servidor ve es el user-agent, asi que
+     * cambiarlo es lo que hace que la pagina pase.
+     *
+     * @return true si se ha cambiado a otro user-agent.
+     */
+    internal suspend fun useNextUserAgent(): Boolean {
+        val index = USER_AGENTS.indexOf(userAgent)
+        val next = USER_AGENTS.getOrNull(index + 1) ?: return false
+        userAgent = next
+        alternativeUserAgent = true
+        // El WebView solo se puede tocar desde el hilo principal: llamarlo
+        // desde el dispatcher de fondo lanza
+        // "A WebView method was called on thread 'DefaultDispatcher-worker-N'".
+        withContext(Dispatchers.Main) {
+            view?.settings?.userAgentString = next
+        }
+        // La pagina que hay cargada se sirvio con el user-agent viejo: hay que
+        // cargarla otra vez, si no se volveria a leer la pagina rechazada.
+        forceReload = true
+        Log.w(TAG, "Se prueba con otro user-agent: $next")
+        return true
     }
 
     /**
@@ -207,25 +267,11 @@ internal object SoloLatinoWeb {
      * user-agent de escritorio suele dejar pasar la pagina.
      */
     internal suspend fun useAlternativeUserAgent() {
-        // El navegador ya se abre con el user-agent de escritorio: no hay
-        // nada que cambiar y recargar la pagina dejaria el renderer de
-        // Chromium ocupado durante la comprobacion de Cloudflare.
-        if (userAgent == DESKTOP_USER_AGENT) {
-            Log.w(TAG, "Ya se usa el user-agent de escritorio")
-            return
+        // El navegador ya se abre con el user-agent de Brave: si el sitio lo
+        // rechaza, se prueban los de la lista (ver [useNextUserAgent]).
+        if (!useNextUserAgent()) {
+            Log.w(TAG, "Ya se han probado todos los user-agents")
         }
-        alternativeUserAgent = true
-        userAgent = DESKTOP_USER_AGENT
-        // El WebView solo se puede tocar desde el hilo principal: llamarlo
-        // desde el dispatcher de fondo lanza
-        // "A WebView method was called on thread 'DefaultDispatcher-worker-N'".
-        withContext(Dispatchers.Main) {
-            view?.settings?.userAgentString = DESKTOP_USER_AGENT
-        }
-        // La pagina que hay cargada se sirvio con el user-agent viejo: hay que
-        // cargarla otra vez, si no se volveria a leer la pagina rechazada.
-        forceReload = true
-        Log.w(TAG, "Se prueba con el user-agent de escritorio")
     }
 
     /** Saves the Android context needed to create the WebView. */
@@ -242,6 +288,35 @@ internal object SoloLatinoWeb {
      */
     suspend fun <T> withBrowser(block: suspend (SoloLatinoBrowser) -> T): T =
         mutex.withLock { block(SoloLatinoBrowser()) }
+
+    /** Pagina guardada en la cache, si sigue siendo valida. */
+    internal fun cached(url: String): String? {
+        val entry = cache[url] ?: return null
+        val (at, html) = entry
+        if (System.currentTimeMillis() - at > CACHE_TTL_MS) {
+            cache.remove(url)
+            return null
+        }
+        return html
+    }
+
+    /** Guarda una pagina en la cache. */
+    internal fun remember(url: String, html: String) {
+        if (cache.size > 40) cache.clear()
+        cache[url] = System.currentTimeMillis() to html
+    }
+
+    /**
+     * Espera lo que haga falta para no hacer rafagas de peticiones.
+     *
+     * El sitio bloquea al que pregunta sin parar: de cuatro peticiones
+     * seguidas, la cuarta ya suele venir con un 403.
+     */
+    internal suspend fun waitTurn() {
+        val wait = MIN_GAP_MS - (System.currentTimeMillis() - lastRequestAt)
+        if (wait > 0) delay(wait)
+        lastRequestAt = System.currentTimeMillis()
+    }
 
     private fun appContext(): Context =
         context ?: CloudStreamApp.context ?: error("No hay contexto de Android para el WebView")
@@ -661,6 +736,12 @@ internal class SoloLatinoBrowser internal constructor() {
      *     del WebView: es el unico camino que Cloudflare no bloquea.
      */
     suspend fun html(url: String, waitSelector: String? = null): String {
+        // Una pagina que ya se tiene no se vuelve a pedir: el sitio bloquea
+        // las rafagas de peticiones.
+        SoloLatinoWeb.cached(url)?.let {
+            Log.d(SoloLatinoWeb.TAG, "html de la cache (${it.length} chars): $url")
+            return it
+        }
         ensureOrigin(url)
         // If the page is already loaded (it had to be loaded as a navigation
         // because the site only answers that route to navigations), its DOM
@@ -677,10 +758,12 @@ internal class SoloLatinoBrowser internal constructor() {
         }
         // Peticion desde dentro de la pagina. Cloudflare la bloquea con un
         // 403 de vez en cuando: el bloqueo dura unos segundos, asi que se
-        // reintenta antes de recurrir a la navegacion (que es mas lenta).
+        // reintenta una vez antes de recurrir a la navegacion (que es mas
+        // lenta).
         var status = 0
-        for (attempt in 1..3) {
-            if (attempt > 1) delay(1500L * (attempt - 1))
+        for (attempt in 1..2) {
+            if (attempt > 1) delay(2000L)
+            SoloLatinoWeb.waitTurn()
             val response = runCatching { fetch(url) }.getOrNull()
             status = response?.status ?: 0
             if (response != null && response.ok) {
@@ -689,6 +772,7 @@ internal class SoloLatinoBrowser internal constructor() {
                     "html ${response.status} (${response.body.length} chars): $url",
                 )
                 checkBlocked(response.body, url)
+                SoloLatinoWeb.remember(url, response.body)
                 return response.body
             }
             Log.d(
@@ -704,6 +788,7 @@ internal class SoloLatinoBrowser internal constructor() {
         if (dom.isNotBlank()) {
             Log.d(SoloLatinoWeb.TAG, "html navegacion ok (${dom.length} chars): $url")
             checkBlocked(dom, url)
+            SoloLatinoWeb.remember(url, dom)
             return dom
         }
         throw SoloLatinoBlockedException(
@@ -773,6 +858,7 @@ internal class SoloLatinoBrowser internal constructor() {
         // Dos intentos: la primera carga puede fallar si la conexion se
         // corto o si Cloudflare estaba comprobando el navegador.
         for (attempt in 1..2) {
+            SoloLatinoWeb.waitTurn()
             if (!SoloLatinoWeb.loadOnce(url, timeoutMs = 10_000)) continue
             val dom = readStableDom(waitSelector)
             if (dom.isNotBlank()) return dom
