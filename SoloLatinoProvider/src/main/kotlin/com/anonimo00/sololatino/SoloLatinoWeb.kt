@@ -20,6 +20,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import org.json.JSONTokener
 import kotlin.coroutines.resume
@@ -75,10 +76,26 @@ internal object SoloLatinoWeb {
     private const val CHUNK = 120_000
 
     /** Maximum wait time for a page to finish loading. */
-    private const val LOAD_TIMEOUT_MS = 45_000L
+    private const val LOAD_TIMEOUT_MS = 30_000L
 
-    /** Maximum wait time for a script running inside the page to answer. */
-    internal const val SCRIPT_TIMEOUT_MS = 90_000L
+    /**
+     * Maximum wait time for a script running inside the page to answer.
+     *
+     * It was 90 seconds: with that value a single blocked page kept the
+     * browser busy for a minute and a half, and the app (which only gives
+     * 120 seconds for the whole home page) gave up before the other
+     * categories could be loaded.
+     */
+    internal const val SCRIPT_TIMEOUT_MS = 25_000L
+
+    /**
+     * Maximum wait time for a single `evaluateJavascript` call.
+     *
+     * When Cloudflare shows its challenge page the renderer of Chromium stays
+     * busy and the callback is never called: without this limit the call
+     * hung until the app cancelled everything.
+     */
+    private const val RAW_TIMEOUT_MS = 12_000L
 
     private val mutex = Mutex()
 
@@ -516,14 +533,22 @@ internal object SoloLatinoWeb {
             .replace(greater.toString(), "$amp" + "gt;")
     }
 
-    /** Evaluates [script] and returns the raw JSON result of the WebView. */
+    /**
+     * Evaluates [script] and returns the raw JSON result of the WebView.
+     *
+     * The call has a time limit: if the renderer of Chromium is busy (for
+     * example with the challenge page of Cloudflare) the callback is never
+     * called and the request stayed hanging until the app gave up.
+     */
     private suspend fun evalRaw(script: String): String = withContext(Dispatchers.Main) {
         val web = ensureView()
-        suspendCancellableCoroutine { cont ->
-            web.evaluateJavascript(script) { result ->
-                if (cont.isActive) cont.resume(result ?: "null")
+        withTimeoutOrNull(RAW_TIMEOUT_MS) {
+            suspendCancellableCoroutine { cont ->
+                web.evaluateJavascript(script) { result ->
+                    if (cont.isActive) cont.resume(result ?: "null")
+                }
             }
-        }
+        } ?: "null"
     }
 
     /**
@@ -647,7 +672,7 @@ internal class SoloLatinoBrowser internal constructor() {
         }
         Log.d(
             SoloLatinoWeb.TAG,
-            "html ${response.status} con fetch, se repite como navegacion: $url",
+            "html ${response.status} con fetch, se carga como navegacion: $url",
         )
         val dom = runCatching { navigateAndRead(url, waitSelector) }.getOrNull().orEmpty()
         if (dom.isNotBlank()) {
@@ -656,7 +681,7 @@ internal class SoloLatinoBrowser internal constructor() {
             return dom
         }
         throw SoloLatinoBlockedException(
-            "sololatino.net respondio HTTP ${response.status} a $url"
+            "sololatino.net respondio HTTP ${response.status} a $url",
         )
     }
 
@@ -670,6 +695,11 @@ internal class SoloLatinoBrowser internal constructor() {
      * detectado" instead of the real one.
      */
     private fun checkBlocked(body: String, url: String) {
+        if (isChallenge(body)) {
+            throw SoloLatinoBlockedException(
+                "Cloudflare sigue comprobando el navegador y no deja pasar $url",
+            )
+        }
         if (body.contains("Sorry, you have been blocked") ||
             body.contains("Attention Required! | Cloudflare") ||
             body.contains("cf-browser-verification")
@@ -687,9 +717,20 @@ internal class SoloLatinoBrowser internal constructor() {
         }
     }
 
-    /** Loads [url] as a real navigation and returns the rendered DOM. */
+    /**
+     * Loads [url] as a real navigation and returns the rendered DOM.
+     *
+     * The navigation is done with `loadUrl` (a real navigation of the
+     * WebView) and **not** by assigning `location.href` from javascript: the
+     * latter leaves the renderer of Chromium busy (Cloudflare shows its
+     * challenge page) and the script never answers, so the request hung
+     * until the app cancelled everything.
+     *
+     * `loadUrl` is also the only way that Cloudflare does not block: a
+     * `fetch` made from inside the page is answered with a 403.
+     */
     private suspend fun navigateAndRead(url: String, waitSelector: String? = null): String {
-        if (!SoloLatinoWeb.navigateReal(url)) return ""
+        if (!SoloLatinoWeb.load(url)) return ""
         return readStableDom(waitSelector)
     }
 
@@ -704,11 +745,24 @@ internal class SoloLatinoBrowser internal constructor() {
     private suspend fun readStableDom(waitSelector: String? = null): String {
         var last = ""
         var stable = 0
-        val deadline = System.currentTimeMillis() + 8_000
+        var warned = false
+        val deadline = System.currentTimeMillis() + 12_000
         while (System.currentTimeMillis() < deadline) {
             val dom = runCatching { eval("document.documentElement.outerHTML") }
                 .getOrNull().orEmpty()
             if (dom.isNotBlank()) {
+                // Cloudflare puede poner su pagina de comprobacion
+                // ("Just a moment..."): en un navegador real se resuelve
+                // sola en unos segundos, asi que se sigue esperando en vez
+                // de devolver ese texto como si fuera la pagina.
+                if (isChallenge(dom)) {
+                    if (!warned) {
+                        warned = true
+                        Log.d(SoloLatinoWeb.TAG, "Cloudflare esta comprobando el navegador...")
+                    }
+                    delay(500)
+                    continue
+                }
                 if (dom == last) stable++ else stable = 0
                 last = dom
                 if (waitSelector == null) {
@@ -722,6 +776,14 @@ internal class SoloLatinoBrowser internal constructor() {
         }
         return last
     }
+
+    /** true si el HTML es la pagina de comprobacion de Cloudflare. */
+    private fun isChallenge(body: String): Boolean =
+        body.contains("Just a moment") ||
+            body.contains("cf-challenge") ||
+            body.contains("challenge-platform") ||
+            body.contains("Checking your browser") ||
+            body.contains("Verificando si eres humano")
 
     /** Says if the loaded page has an element that matches [selector]. */
     private suspend fun hasElement(selector: String): Boolean {

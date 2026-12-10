@@ -25,6 +25,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -84,18 +85,22 @@ class SoloLatinoProvider : MainAPI() {
      * haria que un fallo se viese como "no hay resultados".
      */
     private suspend fun document(url: String, waitSelector: String? = null): Document {
-        val web = runCatching { SoloLatinoWeb.withBrowser { it.html(url, waitSelector) } }
-        if (web.isSuccess) return Jsoup.parse(web.getOrThrow())
+        // Cada pagina tiene un limite de tiempo (ver BROWSER_TIMEOUT_MS):
+        // si una se queda colgada, las demas tienen que poder seguir.
+        val web = withTimeoutOrNull(BROWSER_TIMEOUT_MS) {
+            runCatching { SoloLatinoWeb.withBrowser { it.html(url, waitSelector) } }
+        }
+        if (web != null && web.isSuccess) return Jsoup.parse(web.getOrThrow())
         // El sitio puede rechazar el navegador embebido ("Navegador no
         // compatible detectado"): se cambia el user-agent y se prueba otra
         // vez, porque suele ser el User-Agent del WebView (lleva "; wv") el
         // que no le gusta.
-        if (web.exceptionOrNull() is SoloLatinoBrowserRejectedException) {
+        if (web?.exceptionOrNull() is SoloLatinoBrowserRejectedException) {
             SoloLatinoWeb.useAlternativeUserAgent()
-            val retry = runCatching {
-                SoloLatinoWeb.withBrowser { it.html(url, waitSelector) }
+            val retry = withTimeoutOrNull(BROWSER_TIMEOUT_MS) {
+                runCatching { SoloLatinoWeb.withBrowser { it.html(url, waitSelector) } }
             }
-            if (retry.isSuccess) return Jsoup.parse(retry.getOrThrow())
+            if (retry != null && retry.isSuccess) return Jsoup.parse(retry.getOrThrow())
         }
         val http = runCatching { SoloLatinoNet.requests.get(url).text }
         if (http.isSuccess) {
@@ -109,9 +114,9 @@ class SoloLatinoProvider : MainAPI() {
         }
         android.util.Log.w(
             SoloLatinoWeb.TAG,
-            "No se pudo cargar $url: ${web.exceptionOrNull()?.message}",
+            "No se pudo cargar $url: ${web?.exceptionOrNull()?.message}",
         )
-        throw web.exceptionOrNull()
+        throw web?.exceptionOrNull()
             ?: http.exceptionOrNull()
             ?: IllegalStateException("No se pudo cargar $url")
     }
@@ -375,6 +380,16 @@ class SoloLatinoProvider : MainAPI() {
     companion object {
         /** Numero de resultados por pagina del buscador. */
         private const val SEARCH_PAGE_SIZE = 24
+
+        /**
+         * Tiempo maximo de cada pagina en el navegador.
+         *
+         * La portada pide las cuatro categorias en paralelo y el navegador
+         * las resuelve de una en una: si una se queda colgada no puede dejar
+         * a las demas sin servir (la app solo da 120 segundos para toda la
+         * portada).
+         */
+        private const val BROWSER_TIMEOUT_MS = 20_000L
     }
 }
 
