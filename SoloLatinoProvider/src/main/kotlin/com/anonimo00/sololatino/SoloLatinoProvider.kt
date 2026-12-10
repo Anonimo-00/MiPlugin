@@ -389,7 +389,7 @@ class SoloLatinoProvider : MainAPI() {
          * a las demas sin servir (la app solo da 120 segundos para toda la
          * portada).
          */
-        private const val BROWSER_TIMEOUT_MS = 20_000L
+        private const val BROWSER_TIMEOUT_MS = 28_000L
     }
 }
 

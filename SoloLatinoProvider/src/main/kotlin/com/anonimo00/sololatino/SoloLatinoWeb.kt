@@ -180,13 +180,16 @@ internal object SoloLatinoWeb {
     /** User-agent con el que se abre el navegador. */
     private fun currentUserAgent(): String {
         userAgent?.let { return it }
-        val system = runCatching {
-            WebSettings.getDefaultUserAgent(appContext())
-        }.getOrNull().orEmpty()
-        val clean = system.replace("; wv", "").replace("Version/4.0 ", "")
-        val chosen = if (alternativeUserAgent || clean.isBlank()) DESKTOP_USER_AGENT else clean
-        userAgent = chosen
-        return chosen
+        // Se usa **siempre** el user-agent de escritorio.
+        //
+        // El del WebView de Android lleva "; wv" y el sitio lo rechaza con
+        // "Navegador no compatible detectado" (pasaba en /doramas). Ademas,
+        // cambiar el user-agent con la pagina ya cargada obliga a recargar
+        // y deja el renderer de Chromium ocupado durante la comprobacion
+        // (la recarga se quedaba colgada y la peticion moria de tiempo).
+        // Ponerlo desde el principio evita las dos cosas.
+        userAgent = DESKTOP_USER_AGENT
+        return DESKTOP_USER_AGENT
     }
 
     /**
@@ -204,6 +207,13 @@ internal object SoloLatinoWeb {
      * user-agent de escritorio suele dejar pasar la pagina.
      */
     internal suspend fun useAlternativeUserAgent() {
+        // El navegador ya se abre con el user-agent de escritorio: no hay
+        // nada que cambiar y recargar la pagina dejaria el renderer de
+        // Chromium ocupado durante la comprobacion de Cloudflare.
+        if (userAgent == DESKTOP_USER_AGENT) {
+            Log.w(TAG, "Ya se usa el user-agent de escritorio")
+            return
+        }
         alternativeUserAgent = true
         userAgent = DESKTOP_USER_AGENT
         // El WebView solo se puede tocar desde el hilo principal: llamarlo
@@ -641,10 +651,14 @@ internal class SoloLatinoBrowser internal constructor() {
      * If the page has not been loaded yet, or comes from another origin, it is
      * loaded first.
      *
-     * Some pages (the search engine, for example) are only served when they
-     * are requested as a real navigation: Cloudflare answers 403 to a `fetch`
-     * of those urls. In that case the page is loaded as a navigation and the
-     * rendered DOM is used.
+     * ## Como se pide la pagina
+     *
+     *  1. Si ya esta cargada, se lee su DOM.
+     *  2. Si no, se pide con `fetch` desde dentro de la pagina. Cloudflare
+     *     responde a veces con un 403 (el bloqueo dura solo unos segundos),
+     *     asi que se reintenta un par de veces.
+     *  3. Como ultima opcion, la pagina se carga como una navegacion real
+     *     del WebView: es el unico camino que Cloudflare no bloquea.
      */
     suspend fun html(url: String, waitSelector: String? = null): String {
         ensureOrigin(url)
@@ -661,18 +675,30 @@ internal class SoloLatinoBrowser internal constructor() {
                 return dom
             }
         }
-        val response = fetch(url)
-        if (response.ok) {
+        // Peticion desde dentro de la pagina. Cloudflare la bloquea con un
+        // 403 de vez en cuando: el bloqueo dura unos segundos, asi que se
+        // reintenta antes de recurrir a la navegacion (que es mas lenta).
+        var status = 0
+        for (attempt in 1..3) {
+            if (attempt > 1) delay(1500L * (attempt - 1))
+            val response = runCatching { fetch(url) }.getOrNull()
+            status = response?.status ?: 0
+            if (response != null && response.ok) {
+                Log.d(
+                    SoloLatinoWeb.TAG,
+                    "html ${response.status} (${response.body.length} chars): $url",
+                )
+                checkBlocked(response.body, url)
+                return response.body
+            }
             Log.d(
                 SoloLatinoWeb.TAG,
-                "html ${response.status} (${response.body.length} chars): $url",
+                "html $status con fetch (intento $attempt): $url",
             )
-            checkBlocked(response.body, url)
-            return response.body
         }
         Log.d(
             SoloLatinoWeb.TAG,
-            "html ${response.status} con fetch, se carga como navegacion: $url",
+            "html $status con fetch, se carga como navegacion: $url",
         )
         val dom = runCatching { navigateAndRead(url, waitSelector) }.getOrNull().orEmpty()
         if (dom.isNotBlank()) {
@@ -681,7 +707,7 @@ internal class SoloLatinoBrowser internal constructor() {
             return dom
         }
         throw SoloLatinoBlockedException(
-            "sololatino.net respondio HTTP ${response.status} a $url",
+            "sololatino.net respondio HTTP $status a $url",
         )
     }
 
@@ -696,6 +722,10 @@ internal class SoloLatinoBrowser internal constructor() {
      */
     private fun checkBlocked(body: String, url: String) {
         if (isChallenge(body)) {
+            Log.w(
+                SoloLatinoWeb.TAG,
+                "reto de Cloudflare en $url: " + body.take(160).replace(Regex("\\s+"), " "),
+            )
             throw SoloLatinoBlockedException(
                 "Cloudflare sigue comprobando el navegador y no deja pasar $url",
             )
@@ -704,6 +734,11 @@ internal class SoloLatinoBrowser internal constructor() {
             body.contains("Attention Required! | Cloudflare") ||
             body.contains("cf-browser-verification")
         ) {
+            Log.w(
+                SoloLatinoWeb.TAG,
+                "bloqueo de Cloudflare en $url: " +
+                    body.take(160).replace(Regex("\\s+"), " "),
+            )
             throw SoloLatinoBlockedException(
                 "Cloudflare ha bloqueado el acceso a sololatino.net ($url)"
             )
@@ -711,6 +746,11 @@ internal class SoloLatinoBrowser internal constructor() {
         if (body.contains("Navegador no compatible") ||
             body.contains(" navegador no compatible")
         ) {
+            Log.w(
+                SoloLatinoWeb.TAG,
+                "el sitio rechaza el navegador en $url: " +
+                    body.take(160).replace(Regex("\\s+"), " "),
+            )
             throw SoloLatinoBrowserRejectedException(
                 "sololatino.net no acepta el navegador embebido ($url)"
             )
@@ -730,8 +770,14 @@ internal class SoloLatinoBrowser internal constructor() {
      * `fetch` made from inside the page is answered with a 403.
      */
     private suspend fun navigateAndRead(url: String, waitSelector: String? = null): String {
-        if (!SoloLatinoWeb.load(url)) return ""
-        return readStableDom(waitSelector)
+        // Dos intentos: la primera carga puede fallar si la conexion se
+        // corto o si Cloudflare estaba comprobando el navegador.
+        for (attempt in 1..2) {
+            if (!SoloLatinoWeb.loadOnce(url, timeoutMs = 10_000)) continue
+            val dom = readStableDom(waitSelector)
+            if (dom.isNotBlank()) return dom
+        }
+        return ""
     }
 
     /**
