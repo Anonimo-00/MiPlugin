@@ -296,52 +296,53 @@ internal object SoloLatinoPlayer {
     }
 
     /**
-     * Resuelve los servidores que da el reproductor EMBED69 (Voe, Streamwish,
-     * Vidhide...).
+     * Resuelve los servidores que da el reproductor EMBED69.
      *
-     * Se abren como mucho dos reproductores en español y se leen todas las
-     * fuentes que publica cada uno (Vidhide deja varias calidades/dominios).
-     * Asi se obtienen los enlaces directos sin esperar a que falle el primero
-     * y sin abrir los otros servidores, que era lo que tardaba mas de un
-     * minuto.
+     * EMBED69 publica los servidores agrupados por idioma. En el grupo LAT
+     * suele haber tres: Vidhide, Streamwish y Voe. Vidhide es el unico que
+     * deja un HLS directo que responde, asi que se abre en el navegador y se
+     * entrega su enlace. Los demas se devuelven como reproductores externos
+     * para que CloudStream los resuelva con sus extractores: asi hay varias
+     * opciones si el enlace directo falla.
      *
-     * Si no se saca ningun enlace directo se devuelven los reproductores como
-     * alternativa, por si CloudStream consigue resolverlos.
+     * Solo interesa el audio latino/espanol: EMBED69 tambien publica la
+     * version subtitulada ("SUB") y esa no se devuelve.
      */
     private suspend fun resolveEmbed69(url: String, pageUrl: String): List<SoloLatinoLink> {
         // Los dominios que da el reproductor son los que funcionan (por
         // ejemplo `morencius.com`): los "arreglados" que usa CloudStream
-        // devuelven 404, asi que se abren tal cual en el navegador.
-        // Solo interesa el audio latino/espanol. EMBED69 tambien publica la
-        // version subtitulada ("SUB"), pero esa no se devuelve.
+        // devuelven 404, asi que para el navegador se abren tal cual.
         val servers = Embed69.resolve(url, pageUrl, fixHosts = false)
             .filter { isSpanish(it.name) }
-            // Vidhide (morencius.com y sus dominios rotados) es el que mejor
-            // responde; despues Streamwish. Asi el primer enlace que se
-            // entrega es el que funciona.
+            // Vidhide primero: es el que responde; despues Streamwish y Voe.
             .sortedBy { providerPriority(it.name) }
         if (servers.isEmpty()) return emptyList()
-        val fallbacks = servers.map {
-            SoloLatinoLink(it.name, it.url, SoloLatinoKind.EMBED, referer = it.referer)
+
+        val links = LinkedHashMap<String, SoloLatinoLink>()
+        // Vidhide se abre en el navegador porque su dominio rotado no lo
+        // reconoce ningun extractor de CloudStream.
+        for (server in servers.filter { isVidhide(it.name) }) {
+            for (link in SoloLatinoStream.resolve(server.name, server.url, server.referer)) {
+                links.putIfAbsent(link.url, link)
+            }
         }
-        val directLinks = LinkedHashMap<String, SoloLatinoLink>()
-        // Se prueban como mucho dos reproductores: basta para tener varias
-        // opciones si el primero falla, sin tardar un minuto abriendo todos.
-        var attempts = 0
+        // El resto se deja como EMBED, con el dominio que conocen los
+        // extractores de CloudStream (Streamwish, Voe...). No se resuelven
+        // aqui para no abrir un reproductor por cada uno.
         for (server in servers) {
-            if (attempts >= 2) break
-            attempts++
-            val direct = SoloLatinoStream.resolve(server.name, server.url, server.referer)
-            for (link in direct) directLinks.putIfAbsent(link.url, link)
+            if (isVidhide(server.name)) continue
+            val embedUrl = Embed69.fixHost(server.url)
+            links.putIfAbsent(
+                "embed:$embedUrl",
+                SoloLatinoLink(
+                    server.name,
+                    embedUrl,
+                    SoloLatinoKind.EMBED,
+                    referer = server.referer,
+                ),
+            )
         }
-        // Si hay enlaces directos se entregan solo esos (ya traen varias
-        // calidades/dominios); los reproductores EMBED solo se usan cuando no
-        // se ha podido sacar ninguno, para no hacer peticiones de mas.
-        return if (directLinks.isNotEmpty()) {
-            directLinks.values.toList()
-        } else {
-            fallbacks
-        }
+        return links.values.toList()
     }
 
     /**
@@ -790,6 +791,12 @@ internal object SoloLatinoPlayer {
             language.contains("ESP") ||
             language.contains("SPANISH") ||
             language.contains("CASTELLANO")
+    }
+
+    /** true si el reproductor es Vidhide (se resuelve en el navegador). */
+    private fun isVidhide(name: String): Boolean {
+        val provider = name.lowercase()
+        return provider.contains("vidhide") || provider.contains("morencius")
     }
 
     /** Orden de preferencia de los reproductores externos. */

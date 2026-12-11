@@ -2,7 +2,11 @@ package com.anonimo00.sololatino
 
 import android.webkit.CookieManager
 import com.lagradost.cloudstream3.utils.getAndUnpack
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import java.net.URI
 
 /**
@@ -10,12 +14,12 @@ import java.net.URI
  * (Voe, Streamwish, Vidhide...).
  *
  * Los reproductores publican varias calidades y dominios en su propio
- * javascript. Vidhide, por ejemplo, deja `hls2`, `hls3` y `hls4`, pero el
- * primero que pide el navegador (`hls4`, el proxy del propio reproductor) no
- * responde; el que si funciona es `hls3`. Antes se devolvia la primera
- * peticion interceptada, asi que el reproductor se quedaba cargando para
- * siempre. Ahora se leen todas las fuentes de la pagina y se ordenan para
- * probar primero la que funciona.
+ * javascript. Vidhide, por ejemplo, deja `hls2`, `hls3` y `hls4`: los dos
+ * primeros son las fuentes directas del CDN, mientras que `hls4` es el proxy
+ * `/stream/` del propio reproductor, que se queda colgado. Antes se devolvia
+ * la primera peticion interceptada, asi que el reproductor se quedaba
+ * cargando para siempre. Ahora se leen todas las fuentes de la pagina, se
+ * descarta el proxy muerto y se comprueba en paralelo cuales responden.
  */
 internal object SoloLatinoStream {
 
@@ -24,6 +28,9 @@ internal object SoloLatinoStream {
 
     /** Tiempo que se espera a que cargue la pagina del reproductor. */
     private const val LOAD_TIMEOUT_MS = 8_000L
+
+    /** Tiempo maximo para comprobar que una fuente responde. */
+    private const val VERIFY_TIMEOUT_MS = 6_000L
 
     /** Fuentes que el reproductor deja en su javascript. */
     private val SOURCE_REGEX = Regex("\"(hls\\d*|file)\"\\s*:\\s*\"([^\"]+)\"")
@@ -60,9 +67,10 @@ internal object SoloLatinoStream {
                 SoloLatinoWeb.TAG,
                 "streams de $name: " + extracted.joinToString { it.take(90) },
             )
-            return extracted.map { url ->
-                streamLink(name, url, playerUrl)
-            }
+            val links = extracted.map { url -> streamLink(name, url, playerUrl) }
+            // El CDN rota los dominios: se entregan solo las fuentes que
+            // contestan ahora mismo, para no ofrecer un enlace muerto.
+            return keepWorking(links)
         }
 
         // Si la pagina no publica las fuentes, se espera a que el navegador
@@ -155,21 +163,63 @@ internal object SoloLatinoStream {
             found.putIfAbsent(source, "url")
         }
 
-        // Vidhide: hls3 es el que responde; hls4 es el proxy que se queda
-        // colgado. Se prueban en ese orden.
+        // `hls4` es el proxy `/stream/` del propio sitio: se queda colgado y
+        // no se entrega nunca. Las demas son las fuentes directas del CDN.
         return found.entries
+            .filterNot { isSiteProxy(it.key) }
             .sortedWith(compareBy { priority(it.value) })
             .map { it.key }
     }
 
+    /**
+     * El reproductor tambien publica el proxy del sitio (`<host>/stream/...`),
+     * que nunca responde. Se descarta para no ofrecer un enlace muerto.
+     */
+    private fun isSiteProxy(url: String): Boolean {
+        val path = runCatching { URI(url).path }.getOrNull() ?: return false
+        return path.startsWith("/stream/")
+    }
+
     /** Prioridad de cada fuente dentro del javascript del reproductor. */
     private fun priority(key: String): Int = when (key) {
-        // Vidhide: hls3 responde; hls2 y hls4 son el mismo proxy muerto.
-        "hls3" -> 0
-        "file", "hls" -> 1
+        "hls2", "hls3", "file", "hls" -> 0
         "hls4" -> 3
-        "hls2" -> 2
-        else -> 2
+        else -> 1
+    }
+
+    /**
+     * Comprueba en paralelo que las fuentes responden.
+     *
+     * El CDN cambia de dominio y a veces deja una fuente muerta en la lista;
+     * entregar solo las que contestan evita que el usuario elija un enlace
+     * que no carga. Si no contesta ninguna (fallo puntual) se devuelven todas
+     * para no perder la opcion.
+     */
+    private suspend fun keepWorking(links: List<SoloLatinoLink>): List<SoloLatinoLink> {
+        if (links.size <= 1) return links
+        val results = coroutineScope {
+            links.map { link ->
+                async {
+                    val ok = withTimeoutOrNull(VERIFY_TIMEOUT_MS) {
+                        runCatching {
+                            SoloLatinoNet.requests.get(
+                                link.url,
+                                headers = link.headers,
+                            ).code in 200..399
+                        }.getOrDefault(false)
+                    } ?: false
+                    link to ok
+                }
+            }.awaitAll()
+        }
+        val working = results.filter { it.second }.map { it.first }
+        if (working.size != links.size) {
+            android.util.Log.d(
+                SoloLatinoWeb.TAG,
+                "fuentes que responden: " + working.joinToString { it.url.take(70) },
+            )
+        }
+        return working.ifEmpty { links }
     }
 
     /** true si la url parece una playlist o un video. */

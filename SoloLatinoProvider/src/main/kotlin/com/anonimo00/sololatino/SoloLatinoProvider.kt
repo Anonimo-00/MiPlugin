@@ -25,6 +25,9 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
@@ -334,21 +337,31 @@ class SoloLatinoProvider : MainAPI() {
             )
             // Ademas se ofrecen todos los reproductores externos: el
             // extractor de CloudStream los sabe resolver y sirven de
-            // alternativa si algun enlace directo no se reproduce.
-            for (embed in links.filter { it.kind == SoloLatinoKind.EMBED }) {
-                runCatching {
-                    loadExtractor(embed.url, embed.referer, subtitleCallback, callback)
-                }
+            // alternativa si algun enlace directo no se reproduce. Se
+            // resuelven en paralelo para que uno lento no retrase al resto.
+            coroutineScope {
+                links.filter { it.kind == SoloLatinoKind.EMBED }.map { embed ->
+                    async {
+                        runCatching {
+                            loadExtractor(embed.url, embed.referer, subtitleCallback, callback)
+                        }
+                    }
+                }.awaitAll()
             }
             return true
         }
-        var found = false
-        for (link in links) {
-            // Reproductores externos (Voe, Streamwish, Vidhide...): los
-            // resuelve el extractor que CloudStream ya trae.
-            found = loadExtractor(link.url, link.referer, subtitleCallback, callback) || found
+        // Reproductores externos (Voe, Streamwish, Vidhide...): los resuelve
+        // el extractor que CloudStream ya trae.
+        val found = coroutineScope {
+            links.map { link ->
+                async {
+                    runCatching {
+                        loadExtractor(link.url, link.referer, subtitleCallback, callback)
+                    }.getOrDefault(false)
+                }
+            }.awaitAll()
         }
-        return found
+        return found.any { it }
     }
 
     // ---------- schema.org ----------
