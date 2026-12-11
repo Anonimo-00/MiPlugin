@@ -121,10 +121,108 @@ internal object SoloLatinoWeb {
      * con ocho peticiones seguidas ya lo hacia. Separando las peticiones el
      * ritmo parece el de una persona.
      */
-    private const val MIN_GAP_MS = 3_000L
+    private const val MIN_GAP_MS = 4_000L
 
     /** Momento de la ultima peticion hecha al sitio. */
     private var lastRequestAt = 0L
+
+    /** Peticiones hechas dentro de la ventana del cupo. */
+    private val requestTimes = ArrayDeque<Long>()
+
+    /** Si el cupo ya se ha leido de disco. */
+    @Volatile
+    private var quotaLoaded = false
+
+    /**
+     * Maximo de peticiones por ventana.
+     *
+     * El sitio responde "App no autorizada" a quien le hace muchas
+     * peticiones seguidas: con ocho ya lo hacia. Se queda en seis para no
+     * llegar al limite.
+     */
+    private const val MAX_REQUESTS = 6
+
+    /** Ventana del cupo, en milisegundos. */
+    private const val WINDOW_MS = 180_000L
+
+    /** Espera maxima a que se libere el cupo. */
+    private const val QUOTA_WAIT_MS = 45_000L
+
+    /**
+     * Espera a que haya hueco en el cupo de peticiones.
+     *
+     * El sitio bloquea a quien le hacen muchas peticiones seguidas: con
+     * unas ocho ya responde "App no autorizada". Aqui se espera a que se
+     * libere una en vez de preguntar y que lo tome como un ataque.
+     */
+    internal suspend fun waitQuota() {
+        loadQuota()
+        val wait = synchronized(requestTimes) {
+            val now = System.currentTimeMillis()
+            while (requestTimes.isNotEmpty() && now - requestTimes.first() > WINDOW_MS) {
+                requestTimes.removeFirst()
+            }
+            if (requestTimes.size < MAX_REQUESTS) {
+                requestTimes.addLast(now)
+                return
+            }
+            WINDOW_MS - (now - requestTimes.first())
+        }
+        if (wait <= 0L) return
+        Log.w(
+            SoloLatinoWeb.TAG,
+            "cupo de peticiones lleno: se esperan ${wait / 1000} s",
+        )
+        delay(wait + 500L)
+        // Tras la espera se vuelve a mirar: si sigue lleno, se pregunta
+        // igualmente (mejor un intento que un error).
+        loadQuota()
+        val now = System.currentTimeMillis()
+        synchronized(requestTimes) {
+            while (requestTimes.isNotEmpty() && now - requestTimes.first() > WINDOW_MS) {
+                requestTimes.removeFirst()
+            }
+            requestTimes.addLast(now)
+        }
+        saveQuota()
+    }
+
+    /**
+     * Lee el cupo guardado en disco.
+     *
+     * El sitio cuenta las peticiones en el servidor, asi que cerrar la app
+     * no tiene que reiniciar la cuenta: si no, al abrirla se piden las
+     * cuatro secciones de la portada y se vuelve a topar con el bloqueo.
+     */
+    private fun loadQuota() {
+        if (quotaLoaded) return
+        quotaLoaded = true
+        val dir = cacheDir ?: return
+        val file = File(dir, "quota.txt")
+        if (!file.isFile) return
+        val now = System.currentTimeMillis()
+        val times = runCatching {
+            file.readLines()
+                .mapNotNull { it.trim().toLongOrNull() }
+                .filter { now - it <= WINDOW_MS }
+        }.getOrNull().orEmpty()
+        synchronized(requestTimes) {
+            requestTimes.clear()
+            requestTimes.addAll(times.sorted())
+        }
+    }
+
+    /** Guarda el cupo en disco. */
+    private fun saveQuota() {
+        val dir = cacheDir ?: return
+        runCatching {
+            val now = System.currentTimeMillis()
+            val times = synchronized(requestTimes) {
+                requestTimes.filter { now - it <= WINDOW_MS }
+            }
+            File(dir, "quota.txt").writeText(times.joinToString("\n"))
+        }
+    }
 
     /** Carpeta donde se guarda la cache en disco. */
     @Volatile
@@ -264,6 +362,41 @@ internal object SoloLatinoWeb {
         forceReload = true
         Log.w(TAG, "Se prueba con otro user-agent: $next")
         return true
+    }
+
+    /**
+     * Empieza una sesion de navegador nueva.
+     *
+     * El sitio lleva la cuenta de las peticiones de cada sesion (por las
+     * cookies): a partir de cierto numero responde "App no autorizada" a
+     * todo lo que venga de esa sesion. Como el navegador del usuario (Brave,
+     * Chrome...) tiene su propia sesion, sigue funcionando mientras el
+     * WebView ya no pasa.
+     *
+     * Aqui se borran las cookies y se crea un WebView nuevo, de modo que la
+     * pagina vuelva a servirse como si fuera la primera vez.
+     */
+    internal suspend fun resetSession() {
+        Log.w(TAG, "Se reinicia la sesion del navegador (cookies)")
+        withContext(Dispatchers.Main) {
+            view?.let { old ->
+                runCatching { (old.parent as? ViewGroup)?.removeView(old) }
+                runCatching { old.stopLoading() }
+                runCatching { old.destroy() }
+            }
+            view = null
+            origin = null
+            interceptedStream = null
+            forceReload = true
+        }
+        runCatching {
+            val cookies = CookieManager.getInstance()
+            cookies.removeAllCookies(null)
+            cookies.flush()
+        }
+        // Se espera a que las cookies se borren de verdad: si no, la nueva
+        // sesion nace con las mismas y el sitio sigue rechazando.
+        delay(500L)
     }
 
     /**
@@ -790,8 +923,8 @@ internal class SoloLatinoBrowser internal constructor() {
     /**
      * Intentos de cargar una pagina cuando el sitio la rechaza.
      *
-     * El bloqueo es temporal (el sitio deja de servir paginas a quien
-     * pregunta sin parar): esperando un poco la pagina entra.
+     * El bloqueo es por sesion (las cookies), no por la pagina: reiniciar
+     * la sesion del navegador es lo que hace que vuelva a entrar.
      */
     private val MAX_ATTEMPTS = 3
 
@@ -805,6 +938,10 @@ internal class SoloLatinoBrowser internal constructor() {
             Log.d(SoloLatinoWeb.TAG, "html de la cache (${it.length} chars): $url")
             return it
         }
+        // Cupo de peticiones: si se han hecho muchas seguidas se espera a que
+        // se libere una, en vez de preguntar y que el sitio lo tome como un
+        // ataque.
+        SoloLatinoWeb.waitQuota()
         var lastError: Throwable? = null
         for (attempt in 1..MAX_ATTEMPTS) {
             try {
@@ -825,6 +962,9 @@ internal class SoloLatinoBrowser internal constructor() {
             if (attempt < MAX_ATTEMPTS) {
                 // El bloqueo dura unos segundos: se espera a que se relaje.
                 delay(RETRY_WAIT_MS * attempt)
+                // El sitio lleva la cuenta por sesion (las cookies): con una
+                // sesion nueva vuelve a servir las paginas.
+                SoloLatinoWeb.resetSession()
             } else {
                 // Ya no queda otra espera: se prueba con otro user-agent.
                 SoloLatinoWeb.useNextUserAgent()
@@ -849,8 +989,19 @@ internal class SoloLatinoBrowser internal constructor() {
             val dom = readStableDom(waitSelector)
             if (dom.isNotBlank()) {
                 Log.d(SoloLatinoWeb.TAG, "html ya cargado (${dom.length} chars): $url")
-                checkBlocked(dom, url)
-                return dom
+                // Si la pagina que hay cargada es la de rechazo, no vale: hay
+                // que volver a pedirla de verdad (si no, los reintentos
+                // leen siempre el mismo texto y nunca se recuperan).
+                if (!isRejected(dom)) {
+                    checkBlocked(dom, url)
+                    return dom
+                }
+                Log.w(
+                    SoloLatinoWeb.TAG,
+                    "la pagina cargada es la de rechazo: se vuelve a pedir: $url",
+                )
+                SoloLatinoWeb.forceReload = true
+                ensureOrigin(url)
             }
         }
         // Peticion desde dentro de la pagina. Cloudflare la bloquea con un
@@ -892,7 +1043,6 @@ internal class SoloLatinoBrowser internal constructor() {
             "sololatino.net respondio HTTP $status a $url",
         )
     }
-
     /**
      * Cloudflare sometimes answers 200 with its block page instead of the
      * real one. It is detected here so that the provider reports a clear
@@ -925,9 +1075,7 @@ internal class SoloLatinoBrowser internal constructor() {
                 "Cloudflare ha bloqueado el acceso a sololatino.net ($url)"
             )
         }
-        if (body.contains("Navegador no compatible") ||
-            body.contains(" navegador no compatible")
-        ) {
+        if (isRejected(body)) {
             Log.w(
                 SoloLatinoWeb.TAG,
                 "el sitio rechaza el navegador en $url: " +
@@ -943,6 +1091,20 @@ internal class SoloLatinoBrowser internal constructor() {
             )
         }
     }
+
+    /**
+     * Dice si la pagina es la de rechazo del sitio.
+     *
+     * El sitio responde con una pagina propia ("Abre SoloLatino en tu
+     * navegador", "Navegador no compatible detectado", "App no autorizada")
+     * cuando no le gusta el navegador o cuando la sesion ha hecho ya
+     * demasiadas peticiones.
+     */
+    internal fun isRejected(body: String): Boolean =
+        body.contains("Navegador no compatible") ||
+            body.contains("navegador no compatible") ||
+            body.contains("Abre SoloLatino en tu navegador") ||
+            body.contains("App no autorizada")
 
     /**
      * Loads [url] as a real navigation and returns the rendered DOM.
