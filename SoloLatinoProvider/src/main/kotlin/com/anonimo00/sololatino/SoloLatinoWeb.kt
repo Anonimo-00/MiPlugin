@@ -265,6 +265,19 @@ internal object SoloLatinoWeb {
         """(?i)(\.m3u8|\.mp4|\.mpd)(\?|$)|urlset/master\.txt|/master\.txt|/master\.m3u8""",
     )
 
+    /**
+     * Client Hints que envia Brave en este movil.
+     *
+     * El WebView comparte motor con Brave, pero su User-Agent no lleva la
+     * marca `Brave` en `Sec-CH-UA`. SoloLatino comprueba esa cabecera y
+     * responde "App no autorizada" aunque el User-Agent sea correcto.
+     */
+    private val BRAVE_CLIENT_HINTS = mapOf(
+        "Sec-CH-UA" to "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Brave\";v=\"158\"",
+        "Sec-CH-UA-Mobile" to "?1",
+        "Sec-CH-UA-Platform" to "\"Android\"",
+    )
+
     /** Chrome de escritorio, para cuando el sitio no acepta el del movil. */
     private const val DESKTOP_USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
@@ -633,7 +646,12 @@ internal object SoloLatinoWeb {
             decode(evalRaw("String(performance.timeOrigin||0)"))
         }.getOrNull().orEmpty()
         withContext(Dispatchers.Main) {
-            if (headers.isEmpty()) web.loadUrl(url) else web.loadUrl(url, headers)
+            // `loadUrl` solo permite anadir cabeceras en la primera peticion
+            // de una navegacion. Se incluyen las Client Hints de Brave para
+            // que el sitio reconozca el navegador real y no lo rechace con
+            // "App no autorizada".
+            val navigationHeaders = headers + BRAVE_CLIENT_HINTS
+            web.loadUrl(url, navigationHeaders)
         }
         val target = url.substringBefore("#")
         val deadline = started + timeoutMs
@@ -689,6 +707,15 @@ internal object SoloLatinoWeb {
         runCatching { decode(evalRaw("location.href")) }.getOrNull().orEmpty()
 
     /**
+     * HTML de la pagina cargada. Se usa para sacar los enlaces que el
+     * reproductor deja en su propio javascript (por ejemplo Vidhide publica
+     * hls2, hls3 y hls4 y solo uno de ellos responde).
+     */
+    internal suspend fun currentDom(): String =
+        runCatching { decode(evalRaw("document.documentElement.outerHTML")) }
+            .getOrNull().orEmpty()
+
+    /**
      * Navigates to [url] as a real navigation from the page that is loaded
      * right now. Chromium sends the `Referer` of that page by itself, which
      * is what some players ask for.
@@ -701,6 +728,8 @@ internal object SoloLatinoWeb {
     internal suspend fun navigateReal(url: String): Boolean {
         val web = ensureView()
         withContext(Dispatchers.Main) {
+            // La navegacion conserva las Client Hints de Brave de la pagina
+            // actual y mantiene las cookies de la sesion.
             web.evaluateJavascript("location.href=${JSONObject.quote(url)};1") { }
         }
         val target = url.substringBefore("#")
@@ -788,6 +817,8 @@ internal object SoloLatinoWeb {
             "style=\"border:0;width:100%;height:100vh\"></iframe>" +
             "</body></html>"
         withContext(Dispatchers.Main) {
+            // La pagina local se carga con la misma huella que las navegaciones
+            // reales del sitio, incluidas las Client Hints de Brave.
             web.loadDataWithBaseURL(origin, html, "text/html", "utf-8", null)
         }
         this.origin = origin

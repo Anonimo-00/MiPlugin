@@ -187,11 +187,14 @@ internal object SoloLatinoPlayer {
                         "servidor ${server.label} falló: $reason",
                     )
                 }
+                // EMBED69 va primero y ya devuelve todas sus opciones
+                // (varias calidades y los reproductores de respaldo). No se
+                // sigue con el reproductor principal: tarda 30 s y ademas
+                // suele rechazar el navegador embebido.
+                if (links.isNotEmpty()) {
+                    return@withBrowser Resolution(links.values.toList(), failures)
+                }
             }
-            // Se prueban todos los servidores disponibles: el reproductor
-            // principal puede fallar y el de EMBED69 funcionar (o al
-            // reves). Devolver solo el primero que responde deja la pelicula
-            // con un unico enlace, aunque el sitio ofrezca varios.
             Resolution(links.values.toList(), failures)
         }
     /**
@@ -296,36 +299,49 @@ internal object SoloLatinoPlayer {
      * Resuelve los servidores que da el reproductor EMBED69 (Voe, Streamwish,
      * Vidhide...).
      *
-     * Cada servidor se abre en el navegador y se espera a que pida su
-     * playlist: asi se obtiene el video directamente, sin depender de los
-     * extractores de CloudStream (que con estos reproductores fallan y
-     * dejan la descarga sin enlaces).
+     * Se abren como mucho dos reproductores en español y se leen todas las
+     * fuentes que publica cada uno (Vidhide deja varias calidades/dominios).
+     * Asi se obtienen los enlaces directos sin esperar a que falle el primero
+     * y sin abrir los otros servidores, que era lo que tardaba mas de un
+     * minuto.
      *
-     * Se prueban todos los servidores que da EMBED69. Asi, si el primero
-     * esta caido pero el segundo funciona, sigue habiendo un enlace que
-     * reproduce; ademas la app muestra mas de una fuente.
-     *
-     * Si ningun servidor responde se devuelven igualmente los enlaces al
-     * reproductor, por si CloudStream consigue resolverlos.
+     * Si no se saca ningun enlace directo se devuelven los reproductores como
+     * alternativa, por si CloudStream consigue resolverlos.
      */
     private suspend fun resolveEmbed69(url: String, pageUrl: String): List<SoloLatinoLink> {
         // Los dominios que da el reproductor son los que funcionan (por
         // ejemplo `morencius.com`): los "arreglados" que usa CloudStream
         // devuelven 404, asi que se abren tal cual en el navegador.
+        // Solo interesa el audio latino/espanol. EMBED69 tambien publica la
+        // version subtitulada ("SUB"), pero esa no se devuelve.
         val servers = Embed69.resolve(url, pageUrl, fixHosts = false)
+            .filter { isSpanish(it.name) }
+            // Vidhide (morencius.com y sus dominios rotados) es el que mejor
+            // responde; despues Streamwish. Asi el primer enlace que se
+            // entrega es el que funciona.
+            .sortedBy { providerPriority(it.name) }
         if (servers.isEmpty()) return emptyList()
-        // Se conservan los dominios reales: los "arreglados" que usa
-        // CloudStream devuelven 404 en estos reproductores. El navegador y
-        // el extractor reciben la misma url que devolvio el sitio.
         val fallbacks = servers.map {
             SoloLatinoLink(it.name, it.url, SoloLatinoKind.EMBED, referer = it.referer)
         }
         val directLinks = LinkedHashMap<String, SoloLatinoLink>()
+        // Se prueban como mucho dos reproductores: basta para tener varias
+        // opciones si el primero falla, sin tardar un minuto abriendo todos.
+        var attempts = 0
         for (server in servers) {
+            if (attempts >= 2) break
+            attempts++
             val direct = SoloLatinoStream.resolve(server.name, server.url, server.referer)
-            if (direct != null) directLinks.putIfAbsent(direct.url, direct)
+            for (link in direct) directLinks.putIfAbsent(link.url, link)
         }
-        return directLinks.values.toList() + fallbacks
+        // Si hay enlaces directos se entregan solo esos (ya traen varias
+        // calidades/dominios); los reproductores EMBED solo se usan cuando no
+        // se ha podido sacar ninguno, para no hacer peticiones de mas.
+        return if (directLinks.isNotEmpty()) {
+            directLinks.values.toList()
+        } else {
+            fallbacks
+        }
     }
 
     /**
@@ -404,7 +420,8 @@ internal object SoloLatinoPlayer {
         val list = runCatching { JSONObject(listText) }.getOrNull() ?: return emptyList()
 
         val links = LinkedHashMap<String, SoloLatinoLink>()
-        for ((language, servers) in serversByLanguage(list)) {
+        // Solo audio latino/espanol: la version subtitulada no interesa.
+        for ((language, servers) in serversByLanguage(list).filterKeys { isSpanish(it) }) {
             for (index in 0 until servers.length()) {
                 val server = servers.optJSONArray(index) ?: continue
                 val label = server.optString(0)
@@ -650,7 +667,8 @@ internal object SoloLatinoPlayer {
         if (list == null) return emptyList()
 
         val links = LinkedHashMap<String, SoloLatinoLink>()
-        for ((language, servers) in serversByLanguage(list)) {
+        // Solo audio latino/espanol: la version subtitulada no interesa.
+        for ((language, servers) in serversByLanguage(list).filterKeys { isSpanish(it) }) {
             for (index in 0 until servers.length()) {
                 val server = servers.optJSONArray(index) ?: continue
                 val label = server.optString(0)
@@ -762,6 +780,29 @@ internal object SoloLatinoPlayer {
         }
         val fallback = list.optJSONArray("s") ?: return emptyMap()
         return mapOf("LAT" to fallback)
+    }
+
+    /** true si el servidor es de audio latino/espanol (no subtitulado). */
+    private fun isSpanish(name: String): Boolean {
+        val language = name.substringBefore('[').trim().uppercase()
+        if (language.contains("SUB")) return false
+        return language.contains("LAT") ||
+            language.contains("ESP") ||
+            language.contains("SPANISH") ||
+            language.contains("CASTELLANO")
+    }
+
+    /** Orden de preferencia de los reproductores externos. */
+    private fun providerPriority(name: String): Int {
+        val provider = name.substringAfter('[', name).substringBefore(']').lowercase()
+        return when {
+            provider.contains("vidhide") || provider.contains("morencius") -> 0
+            provider.contains("streamwish") -> 1
+            provider.contains("filemoon") -> 2
+            provider.contains("voe") -> 3
+            provider.contains("dood") -> 4
+            else -> 5
+        }
     }
 
     /** Convierte una url relativa del sitio en una url absoluta. */
