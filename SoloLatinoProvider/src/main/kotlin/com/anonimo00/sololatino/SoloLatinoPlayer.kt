@@ -301,8 +301,12 @@ internal object SoloLatinoPlayer {
      * extractores de CloudStream (que con estos reproductores fallan y
      * dejan la descarga sin enlaces).
      *
-     * Si ningun servidor responde se devuelven los enlaces al reproductor,
-     * por si CloudStream consigue resolverlos.
+     * Se prueban todos los servidores que da EMBED69. Asi, si el primero
+     * esta caido pero el segundo funciona, sigue habiendo un enlace que
+     * reproduce; ademas la app muestra mas de una fuente.
+     *
+     * Si ningun servidor responde se devuelven igualmente los enlaces al
+     * reproductor, por si CloudStream consigue resolverlos.
      */
     private suspend fun resolveEmbed69(url: String, pageUrl: String): List<SoloLatinoLink> {
         // Los dominios que da el reproductor son los que funcionan (por
@@ -316,11 +320,12 @@ internal object SoloLatinoPlayer {
         val fallbacks = servers.map {
             SoloLatinoLink(it.name, it.url, SoloLatinoKind.EMBED, referer = it.referer)
         }
+        val directLinks = LinkedHashMap<String, SoloLatinoLink>()
         for (server in servers) {
             val direct = SoloLatinoStream.resolve(server.name, server.url, server.referer)
-            if (direct != null) return listOf(direct) + fallbacks
+            if (direct != null) directLinks.putIfAbsent(direct.url, direct)
         }
-        return fallbacks
+        return directLinks.values.toList() + fallbacks
     }
 
     /**
