@@ -332,11 +332,10 @@ class SoloLatinoProvider : MainAPI() {
                     "${it.name} ${it.kind} ${it.url.take(70)} (${it.headers.keys})"
                 },
             )
-            // Ademas se ofrece el reproductor externo: el extractor de
-            // CloudStream lo sabe resolver y sirve de alternativa si el
-            // enlace directo no se reproduce.
-            val embed = links.firstOrNull { it.kind == SoloLatinoKind.EMBED }
-            if (embed != null) {
+            // Ademas se ofrecen todos los reproductores externos: el
+            // extractor de CloudStream los sabe resolver y sirven de
+            // alternativa si algun enlace directo no se reproduce.
+            for (embed in links.filter { it.kind == SoloLatinoKind.EMBED }) {
                 runCatching {
                     loadExtractor(embed.url, embed.referer, subtitleCallback, callback)
                 }

@@ -81,10 +81,17 @@ internal object SoloLatinoStream {
                     SoloLatinoWeb.TAG,
                     "stream de $name: $stream",
                 )
+                // Un `.mp4` no puede entregarse como si fuera una playlist
+                // HLS: CloudStream lo reproduce como video directamente.
+                val kind = if (stream.substringBefore('?').endsWith(".mp4", true)) {
+                    SoloLatinoKind.MP4
+                } else {
+                    SoloLatinoKind.HLS
+                }
                 return SoloLatinoLink(
                     name = name,
                     url = stream,
-                    kind = SoloLatinoKind.HLS,
+                    kind = kind,
                     referer = page,
                     headers = streamHeaders,
                 )

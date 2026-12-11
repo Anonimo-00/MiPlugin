@@ -164,6 +164,10 @@ internal object SoloLatinoWeb {
             }
             if (requestTimes.size < MAX_REQUESTS) {
                 requestTimes.addLast(now)
+                // Se guarda tambien la peticion que acaba de entrar: de lo
+                // contrario cerrar la app reiniciaria el cupo y el sitio
+                // volveria a rechazar la siguiente tanda.
+                saveQuota()
                 return
             }
             WINDOW_MS - (now - requestTimes.first())

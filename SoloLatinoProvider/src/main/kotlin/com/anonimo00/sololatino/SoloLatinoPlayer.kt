@@ -187,10 +187,11 @@ internal object SoloLatinoPlayer {
                         "servidor ${server.label} falló: $reason",
                     )
                 }
-                // El servidor principal suele bastar; si ya hay enlaces no hace
-                // falta seguir gastando tiempo con los demas.
-                if (links.isNotEmpty()) return@withBrowser Resolution(links.values.toList(), failures)
             }
+            // Se prueban todos los servidores disponibles: el reproductor
+            // principal puede fallar y el de EMBED69 funcionar (o al
+            // reves). Devolver solo el primero que responde deja la pelicula
+            // con un unico enlace, aunque el sitio ofrezca varios.
             Resolution(links.values.toList(), failures)
         }
     /**
@@ -309,8 +310,11 @@ internal object SoloLatinoPlayer {
         // devuelven 404, asi que se abren tal cual en el navegador.
         val servers = Embed69.resolve(url, pageUrl, fixHosts = false)
         if (servers.isEmpty()) return emptyList()
+        // Se conservan los dominios reales: los "arreglados" que usa
+        // CloudStream devuelven 404 en estos reproductores. El navegador y
+        // el extractor reciben la misma url que devolvio el sitio.
         val fallbacks = servers.map {
-            SoloLatinoLink(it.name, Embed69.fixHost(it.url), SoloLatinoKind.EMBED, referer = it.referer)
+            SoloLatinoLink(it.name, it.url, SoloLatinoKind.EMBED, referer = it.referer)
         }
         for (server in servers) {
             val direct = SoloLatinoStream.resolve(server.name, server.url, server.referer)
@@ -416,7 +420,7 @@ internal object SoloLatinoPlayer {
                         SoloLatinoLink(
                             "$language [$label]",
                             resolved.optString("url"),
-                            SoloLatinoKind.MP4,
+                            SoloLatinoKind.EMBED,
                             referer = playerUrl,
                         ),
                     )
@@ -460,7 +464,6 @@ internal object SoloLatinoPlayer {
             for (link in resolveHttpUrl(url, type, label, pageUrl)) {
                 links.putIfAbsent(link.url, link)
             }
-            if (links.isNotEmpty()) return links.values.toList()
         }
 
         val tokens = buttons
@@ -672,7 +675,7 @@ internal object SoloLatinoPlayer {
                         SoloLatinoLink(
                             "$language [$label]",
                             json.optString("url"),
-                            SoloLatinoKind.MP4,
+                            SoloLatinoKind.EMBED,
                             referer = playerUrl,
                         ),
                     )
