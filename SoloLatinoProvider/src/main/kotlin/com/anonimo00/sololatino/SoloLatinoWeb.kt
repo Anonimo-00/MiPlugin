@@ -23,6 +23,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.io.File
 import kotlin.coroutines.resume
 
 /** Error thrown when Cloudflare blocks the request (error 1020). */
@@ -110,11 +111,24 @@ internal object SoloLatinoWeb {
     /** Tiempo que una pagina guardada sirve de respuesta. */
     private const val CACHE_TTL_MS = 5 * 60 * 1000L
 
-    /** Separacion minima entre dos peticiones al sitio. */
-    private const val MIN_GAP_MS = 900L
+    /** Tiempo que una pagina guardada en disco sirve de respuesta. */
+    private const val DISK_CACHE_TTL_MS = 30 * 60 * 1000L
+
+    /**
+     * Separacion minima entre dos peticiones al sitio.
+     *
+     * El sitio bloquea ("App no autorizada") a quien pregunta sin parar:
+     * con ocho peticiones seguidas ya lo hacia. Separando las peticiones el
+     * ritmo parece el de una persona.
+     */
+    private const val MIN_GAP_MS = 3_000L
 
     /** Momento de la ultima peticion hecha al sitio. */
     private var lastRequestAt = 0L
+
+    /** Carpeta donde se guarda la cache en disco. */
+    @Volatile
+    private var cacheDir: File? = null
 
     @Volatile
     private var context: Context? = null
@@ -280,6 +294,11 @@ internal object SoloLatinoWeb {
         // CloudStream passes the activity, and a WebView only works reliably
         // when it is part of a window hierarchy.
         if (activity == null) activity = ctx as? Activity
+        if (cacheDir == null) {
+            cacheDir = File(ctx.filesDir, "sololatino-cache").apply {
+                runCatching { mkdirs() }
+            }
+        }
     }
 
     /**
@@ -289,22 +308,55 @@ internal object SoloLatinoWeb {
     suspend fun <T> withBrowser(block: suspend (SoloLatinoBrowser) -> T): T =
         mutex.withLock { block(SoloLatinoBrowser()) }
 
-    /** Pagina guardada en la cache, si sigue siendo valida. */
+    /**
+     * Pagina guardada en la cache, si sigue siendo valida.
+     *
+     * Primero se mira en memoria y despues en disco: la cache de disco
+     * sobrevive a que se cierre la app, que es cuando mas peticiones se
+     * hacen (al abrirla se cargan las cuatro secciones de la portada).
+     */
     internal fun cached(url: String): String? {
-        val entry = cache[url] ?: return null
-        val (at, html) = entry
-        if (System.currentTimeMillis() - at > CACHE_TTL_MS) {
+        val entry = cache[url]
+        if (entry != null) {
+            val (at, html) = entry
+            if (System.currentTimeMillis() - at <= CACHE_TTL_MS) return html
             cache.remove(url)
-            return null
         }
+        return cachedOnDisk(url)
+    }
+
+    /** Pagina guardada en disco, si sigue siendo valida. */
+    private fun cachedOnDisk(url: String): String? {
+        val dir = cacheDir ?: return null
+        val stamp = File(dir, key(url) + ".ts")
+        val body = File(dir, key(url) + ".html")
+        if (!stamp.isFile || !body.isFile) return null
+        val at = runCatching { stamp.readText().trim().toLong() }.getOrNull() ?: return null
+        if (System.currentTimeMillis() - at > DISK_CACHE_TTL_MS) return null
+        val html = runCatching { body.readText() }.getOrNull() ?: return null
+        if (html.isBlank()) return null
+        // Se pasa tambien a la cache de memoria.
+        cache[url] = at to html
         return html
     }
 
-    /** Guarda una pagina en la cache. */
+    /** Guarda una pagina en la cache (memoria y disco). */
     internal fun remember(url: String, html: String) {
         if (cache.size > 40) cache.clear()
-        cache[url] = System.currentTimeMillis() to html
+        val now = System.currentTimeMillis()
+        cache[url] = now to html
+        runCatching {
+            val dir = cacheDir ?: return@runCatching
+            val stamp = File(dir, key(url) + ".ts")
+            val body = File(dir, key(url) + ".html")
+            body.writeText(html)
+            stamp.writeText(now.toString())
+        }
     }
+
+    /** Nombre del archivo de una url en la cache. */
+    private fun key(url: String): String =
+        Integer.toHexString(url.hashCode()) + "-" + url.length
 
     /**
      * Espera lo que haga falta para no hacer rafagas de peticiones.
