@@ -86,21 +86,11 @@ class SoloLatinoProvider : MainAPI() {
      */
     private suspend fun document(url: String, waitSelector: String? = null): Document {
         // Cada pagina tiene un limite de tiempo (ver BROWSER_TIMEOUT_MS):
-        // si una se queda colgada, las demas tienen que poder seguir.
-        var web = tryBrowser(url, waitSelector)
+        // si una se queda colgada, las demas tienen que poder seguir. Los
+        // reintentos ante un bloqueo los hace el navegador (ver
+        // SoloLatinoWeb.html).
+        val web = tryBrowser(url, waitSelector)
         if (web != null && web.isSuccess) return Jsoup.parse(web.getOrThrow())
-        // El sitio rechaza al navegador embebido ("Abre SoloLatino en tu
-        // navegador" / "Navegador no compatible detectado"): lo que el
-        // servidor ve es el user-agent, asi que se prueban los de la lista
-        // hasta que uno pase (el primero es el de Brave, que el sitio
-        // acepta).
-        var attempts = 0
-        while (web?.exceptionOrNull() is SoloLatinoBrowserRejectedException && attempts < 3) {
-            attempts++
-            if (!SoloLatinoWeb.useNextUserAgent()) break
-            web = tryBrowser(url, waitSelector)
-            if (web != null && web.isSuccess) return Jsoup.parse(web.getOrThrow())
-        }
         val http = runCatching { SoloLatinoNet.requests.get(url).text }
         if (http.isSuccess) {
             val body = http.getOrThrow()

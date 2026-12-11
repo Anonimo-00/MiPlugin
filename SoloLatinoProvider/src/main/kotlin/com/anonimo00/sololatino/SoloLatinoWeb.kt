@@ -108,7 +108,7 @@ internal object SoloLatinoWeb {
     private val cache = HashMap<String, Pair<Long, String>>()
 
     /** Tiempo que una pagina guardada sirve de respuesta. */
-    private const val CACHE_TTL_MS = 3 * 60 * 1000L
+    private const val CACHE_TTL_MS = 5 * 60 * 1000L
 
     /** Separacion minima entre dos peticiones al sitio. */
     private const val MIN_GAP_MS = 900L
@@ -735,6 +735,17 @@ internal class SoloLatinoBrowser internal constructor() {
      *  3. Como ultima opcion, la pagina se carga como una navegacion real
      *     del WebView: es el unico camino que Cloudflare no bloquea.
      */
+    /**
+     * Intentos de cargar una pagina cuando el sitio la rechaza.
+     *
+     * El bloqueo es temporal (el sitio deja de servir paginas a quien
+     * pregunta sin parar): esperando un poco la pagina entra.
+     */
+    private val MAX_ATTEMPTS = 3
+
+    /** Espera antes del segundo intento (el tercero espera el doble). */
+    private val RETRY_WAIT_MS = 5_000L
+
     suspend fun html(url: String, waitSelector: String? = null): String {
         // Una pagina que ya se tiene no se vuelve a pedir: el sitio bloquea
         // las rafagas de peticiones.
@@ -742,6 +753,40 @@ internal class SoloLatinoBrowser internal constructor() {
             Log.d(SoloLatinoWeb.TAG, "html de la cache (${it.length} chars): $url")
             return it
         }
+        var lastError: Throwable? = null
+        for (attempt in 1..MAX_ATTEMPTS) {
+            try {
+                return loadPage(url, waitSelector)
+            } catch (error: SoloLatinoBrowserRejectedException) {
+                lastError = error
+                Log.w(
+                    SoloLatinoWeb.TAG,
+                    "el sitio rechaza el navegador (intento $attempt): $url",
+                )
+            } catch (error: SoloLatinoBlockedException) {
+                lastError = error
+                Log.w(
+                    SoloLatinoWeb.TAG,
+                    "bloqueo de Cloudflare (intento $attempt): $url",
+                )
+            }
+            if (attempt < MAX_ATTEMPTS) {
+                // El bloqueo dura unos segundos: se espera a que se relaje.
+                delay(RETRY_WAIT_MS * attempt)
+            } else {
+                // Ya no queda otra espera: se prueba con otro user-agent.
+                SoloLatinoWeb.useNextUserAgent()
+            }
+        }
+        throw lastError ?: SoloLatinoBlockedException("No se pudo cargar $url")
+    }
+
+    /**
+     * Una pasada: pide la pagina y devuelve su HTML.
+     *
+     * @see html
+     */
+    private suspend fun loadPage(url: String, waitSelector: String?): String {
         ensureOrigin(url)
         // If the page is already loaded (it had to be loaded as a navigation
         // because the site only answers that route to navigations), its DOM
@@ -836,6 +881,11 @@ internal class SoloLatinoBrowser internal constructor() {
                 "el sitio rechaza el navegador en $url: " +
                     body.take(160).replace(Regex("\\s+"), " "),
             )
+            // Se deja la pagina entera en el log: sirve para ver que pide
+            // el sitio al navegador que no le gusta.
+            body.chunked(1500).take(3).forEachIndexed { index, chunk ->
+                Log.w(SoloLatinoWeb.TAG, "pagina rechazada [$index]: $chunk")
+            }
             throw SoloLatinoBrowserRejectedException(
                 "sololatino.net no acepta el navegador embebido ($url)"
             )
