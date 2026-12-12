@@ -320,17 +320,19 @@ internal object SoloLatinoPlayer {
 
         val links = LinkedHashMap<String, SoloLatinoLink>()
         // Vidhide se abre en el navegador porque su dominio rotado no lo
-        // reconoce ningun extractor de CloudStream.
-        for (server in servers.filter { isVidhide(it.name) }) {
+        // reconoce ningun extractor de CloudStream. Streamwish tambien se
+        // intenta en el navegador: su pagina carga el reproductor con
+        // javascript y a veces deja el HLS directo en el DOM.
+        for (server in servers.filter { isVidhide(it.name) || isStreamwish(it.name) }) {
             for (link in SoloLatinoStream.resolve(server.name, server.url, server.referer)) {
                 links.putIfAbsent(link.url, link)
             }
         }
-        // El resto se deja como EMBED, con el dominio que conocen los
-        // extractores de CloudStream (Streamwish, Voe...). No se resuelven
-        // aqui para no abrir un reproductor por cada uno.
+        // El resto (Voe...) se deja como EMBED, con el dominio que conocen
+        // los extractores de CloudStream. No se resuelven aqui para no abrir
+        // un reproductor por cada uno.
         for (server in servers) {
-            if (isVidhide(server.name)) continue
+            if (isVidhide(server.name) || isStreamwish(server.name)) continue
             val embedUrl = Embed69.fixHost(server.url)
             links.putIfAbsent(
                 "embed:$embedUrl",
@@ -798,6 +800,10 @@ internal object SoloLatinoPlayer {
         val provider = name.lowercase()
         return provider.contains("vidhide") || provider.contains("morencius")
     }
+
+    /** true si el reproductor es Streamwish. */
+    private fun isStreamwish(name: String): Boolean =
+        name.lowercase().contains("streamwish")
 
     /** Orden de preferencia de los reproductores externos. */
     private fun providerPriority(name: String): Int {
