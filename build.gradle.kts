@@ -2,6 +2,7 @@ import com.android.build.gradle.BaseExtension
 import com.lagradost.cloudstream3.gradle.CloudstreamExtension
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
+import org.gradle.api.tasks.testing.Test
 
 buildscript {
     repositories {
@@ -31,7 +32,33 @@ fun Project.cloudstream(configuration: CloudstreamExtension.() -> Unit) = extens
 
 fun Project.android(configuration: BaseExtension.() -> Unit) = extensions.getByName<BaseExtension>("android").configuration()
 
+// Una sola version para todos los modulos. GitHub Actions incrementa este
+// valor en cada ejecucion; en local se usa 1 para no tocar contadores manuales.
+val automaticPluginVersion =
+    System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+
+// Cada modulo usa el mismo test funcional compartido. El verificador Node ya
+// reproduce la logica contra los sitios reales y funciona tanto en Windows
+// como en el runner Linux de GitHub Actions.
+val verifierByModule = mapOf(
+    "AnimeOnlineProvider" to "animeonline",
+    "CinecalidadProvider" to "cinecalidad",
+    "FlixCornProvider" to "flixcorn",
+    "FlixLatamProvider" to "flixlatam",
+    "GnulaProvider" to "gnula",
+    "LatanimeProvider" to "latanime",
+    "PelisPlusHDProvider" to "pelisplushd",
+    "SeriesLanProvider" to "serieslan",
+    "SoloLatinoProvider" to "sololatino",
+    "VerGnulaProvider" to "gnulaone",
+    "VerPeliculasUltraProvider" to "verpeliculasultra",
+)
+
 subprojects {
+    // Se asigna antes de aplicar el plugin de CloudStream para que todos los
+    // artefactos .cs3 y plugins.json se generen con el mismo numero.
+    version = automaticPluginVersion
+
     apply(plugin = "com.android.library")
     apply(plugin = "kotlin-android")
     apply(plugin = "com.lagradost.cloudstream3.gradle")
@@ -42,6 +69,9 @@ subprojects {
     }
 
     android {
+        // ProviderTest.kt se comparte sin duplicar una copia por proveedor.
+        sourceSets["test"].java.srcDir("../shared/src/test/kotlin")
+
         defaultConfig {
             minSdk = 21
             compileSdkVersion(35)
@@ -68,6 +98,7 @@ subprojects {
     dependencies {
         val cloudstream by configurations
         val implementation by configurations
+        val testImplementation by configurations
 
         // Stubs for all cloudstream classes
         cloudstream("com.lagradost:cloudstream3:pre-release")
@@ -82,6 +113,18 @@ subprojects {
         // IMPORTANT: Do not bump Jackson above 2.13.1, as newer versions will
         // break compatibility on older Android devices.
         implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.13.1") // JSON Parser
+
+        testImplementation("junit:junit:4.13.2")
+    }
+
+    tasks.withType<Test>().configureEach {
+        val verifier = providers.gradleProperty("providerVerifier").orNull
+            ?: verifierByModule[project.name].orEmpty()
+        systemProperty("providerVerifier", verifier)
+        systemProperty("projectRoot", rootProject.projectDir.absolutePath)
+        testLogging {
+            showStandardStreams = true
+        }
     }
 }
 

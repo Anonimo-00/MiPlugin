@@ -1,5 +1,3 @@
-version = 1
-
 android {
     namespace = "com.tuusuario.timefix"
 }

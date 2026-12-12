@@ -504,12 +504,19 @@ class AnimeOnlineProvider : MainAPI() {
                 if (post.isBlank() || nume.isBlank()) continue
                 val type = option.attr("data-type").ifBlank { "tv" }
                 val ajax = try {
+                    // La respuesta del episodio deja una cookie de sesion de
+                    // WordPress. El endpoint la exige: sin ella devuelve 400
+                    // con un cuerpo "0", aunque los parametros sean correctos.
+                    val cookies = response.cookies.entries
+                        .joinToString("; ") { "${it.key}=${it.value}" }
                     app.post(
                         "$origin/wp-admin/admin-ajax.php",
-                        headers = mapOf(
-                            "X-Requested-With" to "XMLHttpRequest",
-                            "Referer" to (response.url ?: origin),
-                        ),
+                        headers = buildMap {
+                            put("X-Requested-With", "XMLHttpRequest")
+                            put("Referer", response.url ?: origin)
+                            put("Origin", origin)
+                            if (cookies.isNotBlank()) put("Cookie", cookies)
+                        },
                         data = mapOf(
                             "action" to "doo_player_ajax",
                             "post" to post,
@@ -524,11 +531,13 @@ class AnimeOnlineProvider : MainAPI() {
                     Log.w(name, "Fallo al pedir el reproductor por ajax: ${e.message}")
                     null
                 } ?: continue
-                val embed = runCatching { JSONObject(ajax.text).optString("embed_url") }
-                    .getOrElse {
-                        Log.w(name, "La respuesta del ajax del reproductor no es un JSON valido: ${it.message}")
-                        null
-                    }?.takeIf { it.startsWith("http") }
+                val embed = runCatching {
+                    val json = JSONObject(ajax.text)
+                    json.optString("embed_url").ifBlank { json.optString("url") }
+                }.getOrElse {
+                    Log.w(name, "La respuesta del ajax del reproductor no es un JSON valido: ${it.message}")
+                    null
+                }?.takeIf { it.startsWith("http") }
                 if (embed == null) {
                     Log.w(name, "El ajax del reproductor no devolvio una url valida")
                     continue

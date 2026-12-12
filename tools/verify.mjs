@@ -20,15 +20,49 @@ const QUERY = "dragon";
 
 let checks = 0;
 let failures = 0;
+let skipped = 0;
 const ok = (msg) => { checks++; console.log(`  OK   ${msg}`); };
 const fail = (msg) => { checks++; failures++; console.log(`  FAIL ${msg}`); };
+const skip = (msg) => { skipped++; console.log(`  SKIP ${msg}`); };
 const info = (msg) => console.log(`       ${msg}`);
 
 const norm = (s) => String(s).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 const titles = (html, re) => [...html.matchAll(re)].map((m) => m[1].trim()).filter(Boolean);
 
+// Cookies por host: algunos endpoints (por ejemplo el AJAX de DooPlay)
+// necesitan la sesion creada al cargar la pagina anterior.
+const cookieJar = new Map();
+
+const hostOf = (url) => {
+  try { return new URL(url).hostname; } catch { return ""; }
+};
+
+const absorbCookies = (url, response) => {
+  const host = hostOf(url);
+  if (!host) return;
+  const jar = cookieJar.get(host) || new Map();
+  for (const cookie of response.headers.getSetCookie ? response.headers.getSetCookie() : []) {
+    const pair = cookie.split(";")[0].trim();
+    const index = pair.indexOf("=");
+    if (index > 0) jar.set(pair.slice(0, index), pair.slice(index + 1));
+  }
+  cookieJar.set(host, jar);
+};
+
+const cookiesFor = (url) => {
+  const jar = cookieJar.get(hostOf(url));
+  return jar ? [...jar.entries()].map(([key, value]) => `${key}=${value}`).join("; ") : "";
+};
+
 const get = async (url, headers = {}) => retry(async () => {
-  const r = await fetch(url, { headers: { "User-Agent": UA, ...headers } });
+  const r = await fetch(url, {
+    headers: {
+      "User-Agent": UA,
+      ...(cookiesFor(url) ? { Cookie: cookiesFor(url) } : {}),
+      ...headers,
+    },
+  });
+  absorbCookies(url, r);
   return { status: r.status, url: r.url, headers: r.headers, text: await r.text() };
 });
 
@@ -41,9 +75,12 @@ const post = async (url, body, referer = url) => retry(async () => {
       "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
       "X-Requested-With": "XMLHttpRequest",
       Referer: referer,
+      Origin: new URL(url).origin,
+      ...(cookiesFor(url) ? { Cookie: cookiesFor(url) } : {}),
     },
     body,
   });
+  absorbCookies(url, r);
   return { status: r.status, url: r.url, headers: r.headers, text: await r.text() };
 });
 
@@ -100,10 +137,63 @@ const UNPACK = (packed) => {
   return out;
 };
 
+/** Lee un atributo de una etiqueta HTML admitiendo comillas o sin comillas. */
+const htmlAttribute = (tag, name) => {
+  const match = tag.match(
+    new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i"),
+  );
+  if (!match) return null;
+  return match[1] ?? match[2] ?? match[3] ?? "";
+};
+
+const decodeHtmlEntities = (text) =>
+  String(text)
+    .replaceAll("&" + "amp;", "&")
+    .replaceAll("&" + "quot;", '"')
+    .replaceAll("&" + "#39;", "'")
+    .replaceAll("&" + "apos;", "'")
+    .replaceAll("&" + "lt;", "<")
+    .replaceAll("&" + "gt;", ">")
+    .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, code) => String.fromCodePoint(Number.parseInt(code, 16)));
+
+/** Extrae de forma balanceada el objeto JSON que sigue a una asignacion. */
+function jsonObjectAfter(source, marker) {
+  const markerAt = source.indexOf(marker);
+  if (markerAt < 0) return null;
+  const start = source.indexOf("{", markerAt + marker.length);
+  if (start < 0) return null;
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = start; index < source.length; index++) {
+    const char = source[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+    } else if (char === '"') {
+      inString = true;
+    } else if (char === "{") {
+      depth++;
+    } else if (char === "}" && --depth === 0) {
+      try {
+        return JSON.parse(source.slice(start, index + 1));
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
 /** Comprueba que una url devuelve una playlist HLS valida. */
-async function checkPlaylist(url, referer = "https://vimeos.net/") {
+async function checkPlaylist(url, referer = "https://vimeos.net/", extraHeaders = {}) {
   try {
-    const r = await fetch(url, { headers: { "User-Agent": UA, Referer: referer } });
+    const r = await fetch(url, {
+      headers: { "User-Agent": UA, Referer: referer, ...extraHeaders },
+    });
     const t = await r.text();
     const okM3u8 = t.startsWith("#EXTM3U");
     const quality = t.match(/RESOLUTION=(\d+x\d+)/)?.[1] || "?";
@@ -143,95 +233,92 @@ async function checkSearch(name, term, url1, url2, titleOf, expectRelevant = tru
 async function verifySoloLatino() {
   console.log("\n== SoloLatino (sololatino.net) ==");
   const BASE = "https://sololatino.net";
-  const PLAYER = "https://player.pelisserieshoy.com";
+  const MOVIE = `${BASE}/pelicula/un-buen-abogado`;
+  const EMBED = "https://embed69.org/f/tt39453578";
 
   const cat = await get(`${BASE}/peliculas`);
-  ok(`catalogo: ${(cat.text.match(/class="Posters-link"/g) || []).length} tarjetas`);
+  const blocked = cat.status === 403 ||
+    /Attention Required! \| Cloudflare|Sorry, you have been blocked|Access denied/.test(cat.text);
 
-  await checkSearch(
-    "busqueda",
-    QUERY,
-    `${BASE}/buscar?q=${QUERY}`,
-    `${BASE}/buscar?q=${QUERY}&page=2`,
-    (t) => titles(t, /<p class="card__title">([^<]*)<\/p>/g),
-  );
+  if (!blocked) {
+    const cards = (cat.text.match(/class="card"/g) || []).length;
+    cards ? ok(`catalogo: ${cards} tarjetas`) : fail("catalogo: sin tarjetas");
 
-  // Sesion + API del reproductor
-  const session = await get(`${BASE}/sanctum/csrf-cookie`);
-  const jar = jarOf(session);
-  const xsrf = decodeURIComponent(
-    (jar.find((c) => c.startsWith("XSRF-TOKEN=")) || "").split("=").slice(1).join("="),
-  );
-  xsrf ? ok(`sesion: XSRF de ${xsrf.length} caracteres`) : fail("sesion: sin XSRF-TOKEN");
+    await checkSearch(
+      "busqueda",
+      QUERY,
+      `${BASE}/buscar?q=${QUERY}`,
+      `${BASE}/buscar?q=${QUERY}&page=2`,
+      (t) => titles(t, /<(?:p|span) class="card__title">([^<]*)<\/(?:p|span)>/g),
+    );
 
-  const page = await get(`${BASE}/pelicula/un-buen-abogado`, { Cookie: jar.join("; ") });
-  const tokens = [...new Set([...page.text.matchAll(/data-player-token="([^"]+)"/g)].map((m) => m[1]))];
-  tokens.length ? ok(`ficha: ${tokens.length} botones de servidor`) : fail("ficha: sin botones");
+    // Sesion + API del reproductor. La cookie XSRF y el token del boton se
+    // canjean dentro de la misma sesion del sitio.
+    await get(`${BASE}/sanctum/csrf-cookie`);
+    const cookie = cookiesFor(BASE);
+    const xsrf = decodeURIComponent(
+      (cookie.split("; ").find((c) => c.startsWith("XSRF-TOKEN=")) || "")
+        .split("=").slice(1).join("="),
+    );
+    xsrf ? ok(`sesion: XSRF de ${xsrf.length} caracteres`) : fail("sesion: sin XSRF-TOKEN");
 
-  const shield = sha256(`${tokens[0]}:${Math.floor(Date.now() / 60000)}:sololatino_render_shield_2026`).slice(0, 16);
-  const pr = await get(`${BASE}/api/player-url`, {});
-  const pu = await fetch(`${BASE}/api/player-url`, {
-    method: "POST",
-    headers: {
-      "User-Agent": UA,
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      "X-XSRF-TOKEN": xsrf,
-      "X-SL-Render": shield,
-      Cookie: jar.join("; "),
-      Referer: `${BASE}/pelicula/un-buen-abogado`,
-      Origin: BASE,
-    },
-    body: JSON.stringify({ t: tokens[0] }),
-  });
-  const player = await pu.json();
-  player.url ? ok(`api/player-url: ${player.type}`) : fail(`api/player-url: ${JSON.stringify(player)}`);
+    const page = await get(MOVIE, { Cookie: cookie });
+    const tokens = [...new Set(
+      [...page.text.matchAll(/data-player-token="([^"]+)"/g)].map((m) => m[1]),
+    )];
+    tokens.length ? ok(`ficha: ${tokens.length} botones de servidor`) : fail("ficha: sin botones");
 
-  // Reproductor pelisserieshoy: token firmado y /s.php
-  const pp = await get(player.url, { Referer: `${BASE}/pelicula/un-buen-abogado` });
-  const sessionToken = pp.text.match(/_t\s*=\s*'([^']+)'/)?.[1];
-  const contentId = pp.text.match(/_qc\s*=\s*"([^"]*)"/)?.[1];
-  const shards = pp.text.match(/_qk\s*=\s*\[([^\]]*)\]/)?.[1].split(",").map((s) => s.trim().replace(/^["']|["']$/g, ""));
-  const signed = shards[1] + shards[3] + shards[0] + shards[2];
-  const proof = fnv1a(`${signed}|clk|${contentId}`);
-  const post = async (params) => {
-    const r = await fetch(`${PLAYER}/s.php`, {
-      method: "POST",
-      headers: {
-        "User-Agent": UA,
-        Referer: player.url,
-        Origin: PLAYER,
-        "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
-      },
-      body: new URLSearchParams(params).toString(),
-    });
-    return await r.text();
-  };
-  const common = { tok: sessionToken, rt: signed, tk: proof, ao: BASE };
-  const list = JSON.parse(await post({ a: "1", ...common }));
-  const langs = Object.keys(list.langs_s || {});
-  langs.length ? ok(`s.php a=1: ${list.s.length} servidores, idiomas ${langs.join(",")}`) : fail("s.php a=1: sin servidores");
-  await post({ a: "click", ts: "1", ...common });
-
-  let playable = 0;
-  for (const lang of langs.length ? langs : ["LAT"]) {
-    for (const [label, id] of list.langs_s?.[lang] || list.s || []) {
-      const d = JSON.parse(await post({ a: "2", v: id, ...common }));
-      if (!d.u?.startsWith("http")) continue;
-      const proxy = `${PLAYER}/p.php?url=${encodeURIComponent(d.u)}&sig=${encodeURIComponent(d.sig || "")}`;
-      const chk = await checkPlaylist(proxy, player.url);
-      if (chk.ok) { playable++; ok(`  HLS ${lang}/${label}: ${chk.quality}`); }
-      else fail(`  HLS ${lang}/${label}: ${chk.status}`);
+    if (tokens.length && xsrf) {
+      const shield = sha256(
+        `${tokens[0]}:${Math.floor(Date.now() / 60000)}:sololatino_render_shield_2026`,
+      ).slice(0, 16);
+      const pu = await fetch(`${BASE}/api/player-url`, {
+        method: "POST",
+        headers: {
+          "User-Agent": UA,
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+          "X-XSRF-TOKEN": xsrf,
+          "X-SL-Render": shield,
+          Cookie: cookie,
+          Referer: MOVIE,
+          Origin: BASE,
+        },
+        body: JSON.stringify({ t: tokens[0] }),
+      });
+      const player = await pu.json().catch(() => ({}));
+      player.url
+        ? ok(`api/player-url: ${player.type || "iframe"}`)
+        : fail(`api/player-url: HTTP ${pu.status}`);
     }
+  } else {
+    skip("catalogo/busqueda/ficha: Cloudflare bloquea al servidor del verificador");
+    info("el proveedor usa un WebView real; el servidor EMBED69 si se comprueba abajo");
   }
-  if (playable === 0) fail("sin playlists HLS validas");
 
-  // embed69 con Anubis
-  if (player.url.includes("embed69")) {
-    const { links, anubis } = await embed69Links(player.url, `${BASE}/pelicula/un-buen-abogado`);
-    anubis ? ok("embed69: reto de Anubis resuelto") : info("embed69: sin reto de Anubis");
-    links.length ? ok(`embed69: ${links.length} enlaces descifrados`) : fail("embed69: sin enlaces");
+  // El segundo servidor del sitio es EMBED69. Se descifra su catalogo y se
+  // reproduce una fuente real de Vidhide. No se sustituyen los dominios
+  // rotados: `morencius.com` y `hglink.to` son los que responden.
+  const { links, anubis } = await embed69Links(EMBED, MOVIE, false);
+  anubis ? ok("embed69: reto de Anubis resuelto") : info("embed69: sin reto de Anubis");
+  links.length ? ok(`embed69: ${links.length} enlaces descifrados`) : fail("embed69: sin enlaces");
+
+  const vidhide = links.find((link) => /morencius\.com|vidhide/i.test(link.url));
+  if (!vidhide) {
+    fail("embed69: no hay servidor Vidhide");
+    return;
   }
+  const host = await get(vidhide.url, { Referer: EMBED });
+  const unpacked = UNPACK(host.text);
+  const source = unpacked?.match(/"(?:hls2|hls3|file)"\s*:\s*"(https?:[^"]+\.m3u8[^"]*)/)?.[1]
+    ?.replaceAll("\\/", "/");
+  if (!source) {
+    fail("vidhide: no se encontro una playlist HLS");
+    return;
+  }
+  const chk = await checkPlaylist(source, vidhide.url);
+  chk.ok ? ok(`vidhide: HLS ${chk.quality}`) : fail(`vidhide: ${chk.status}`);
 }
 
 // ---------------------------------------------------------------- FlixLatam
@@ -262,49 +349,93 @@ async function verifyFlixLatam() {
   const { links } = await embed69Links(playerUrl || "", `${BASE}/pelicula/angel-y-el-pistolero-ev2BxB`);
   links.length ? ok(`embed69: ${links.length} enlaces descifrados`) : fail("embed69: sin enlaces");
 
-  // Los episodios usan otro reproductor (xupalace.org -> embed69.org/embed.php)
-  // que antes no se resolvia y dejaba 0 enlaces al abrir un capitulo.
-  const epUrl = `${BASE}/serie/heartland/temporada/1/capitulo/1`;
-  const ep = await get(epUrl);
-  const epIframe = ep.text.match(/<iframe[^>]*src=["']([^"']+)["'][^>]*>/i)?.[1];
-  epIframe ? ok(`episodio: reproductor ${epIframe}`) : fail("episodio: sin reproductor");
-  if (epIframe) {
-    const epPlayer = epIframe.startsWith("http") ? epIframe : `${BASE}${epIframe}`;
-    const epLinks = await embed69Links(epPlayer, epUrl);
-    epLinks.links.length
-      ? ok(`episodio embed69: ${epLinks.links.length} enlaces descifrados`)
-      : fail("episodio embed69: sin enlaces");
+  // Los episodios pueden usar el iframe antiguo de XuPalace. Este dominio
+  // redirige a EMBED69, pero algunas series antiguas ya no existen alli.
+  // Se prueba una serie vigente del catalogo para verificar el flujo real.
+  const seriesCatalog = await get(`${BASE}/series`);
+  const seriesUrls = [...new Set(
+    [...seriesCatalog.text.matchAll(/href=["'](https:\/\/flixlatam\.com\/serie\/[^"'#?]+\/?)/gi)]
+      .map((m) => m[1]),
+  )].slice(0, 8);
+  let episodeChecked = false;
+  for (const seriesUrl of seriesUrls) {
+    const detail = await get(seriesUrl);
+    const episodeRef = detail.text.match(/href=["']([^"'#]+)#s(\d+)-e(\d+)/i);
+    if (!episodeRef) continue;
+    const episodeUrl = `${new URL(episodeRef[1], BASE).href}/temporada/${episodeRef[2]}/capitulo/${episodeRef[3]}`;
+    const episode = await get(episodeUrl);
+    const iframe = episode.text.match(/<iframe[^>]*src=["']([^"']+)["'][^>]*>/i)?.[1];
+    if (!iframe) continue;
+    const player = iframe.startsWith("http") ? iframe : new URL(iframe, episodeUrl).href;
+    const { links } = await embed69Links(player, episodeUrl);
+    if (!links.length) {
+      info(`${seriesUrl}: reproductor publicado pero sin servidores`);
+      continue;
+    }
+    ok(`episodio: reproductor ${player}`);
+    ok(`episodio embed69: ${links.length} enlaces descifrados`);
+    episodeChecked = true;
+    break;
   }
+  episodeChecked
+    ? ok("episodio: reproduccion vigente verificada")
+    : fail("episodio: no hay ningun capitulo vigente con servidores");
 }
 
 // ------------------------------------------------------------ PelisPlusHD
 
 async function verifyPelisPlusHD() {
-  console.log("\n== PelisPlusHD (pelisplushd.la) ==");
-  const BASE = "https://pelisplushd.la";
+  console.log("\n== PelisPlusHD (pelisplushd1.ws) ==");
+  const BASE = "https://pelisplushd1.ws";
   const cat = await get(`${BASE}/peliculas`);
-  ok(`catalogo: ${(cat.text.match(/class="Posters-link"/g) || []).length} tarjetas`);
+  const cards = (cat.text.match(/class="movie-item"/g) || []).length;
+  cards ? ok(`catalogo: ${cards} tarjetas`) : fail("catalogo: sin tarjetas");
 
   await checkSearch(
     "busqueda",
     QUERY,
     `${BASE}/search?s=${QUERY}`,
     `${BASE}/search?s=${QUERY}&page=2`,
-    (t) => titles(t, /<div class="listing-content">\s*<p>([^<]*)<\/p>/g),
+    (t) => titles(t, /<div class="item-detail">\s*<p>([^<]*)<\/p>/g),
   );
 
-  const detail = await get(`${BASE}/pelicula/quartier-lointain`);
-  const servers = [...new Set([...detail.text.matchAll(/data-url="([^"]+)"/g)].map((m) => m[1]))];
+  const movieUrl = cat.text.match(/href="(https:\/\/pelisplushd1\.ws\/pelicula\/[^"]+)"/)?.[1];
+  if (!movieUrl) { fail("ficha: no hay pelicula en el catalogo"); return; }
+  const detail = await get(movieUrl);
+  const title = detail.text.match(/<h1 class="title">[\s\S]*?<span[^>]*>([^<]+)/)?.[1]?.trim();
+  title ? ok(`ficha: "${title}"`) : fail("ficha: sin titulo");
+
+  const encodedServers = [...new Set(
+    [...detail.text.matchAll(/data-server="([^"]+)"/g)].map((m) => m[1]),
+  )];
+  const servers = encodedServers.map((value) => {
+    try { return Buffer.from(value, "base64").toString("utf8"); } catch { return ""; }
+  }).filter((url) => url.startsWith("http"));
   servers.length ? ok(`ficha: ${servers.length} servidores`) : fail("ficha: sin servidores");
-  for (const s of servers.slice(0, 3)) {
-    // Algunos reproductores (vidhidepro) no responden desde todas las redes.
-    try {
-      const r = await get(s);
-      info(`${s.slice(0, 60)} -> ${r.status}`);
-    } catch (e) {
-      info(`${s.slice(0, 60)} -> no accesible desde esta red (${e.cause?.code || e.message})`);
+
+  const nuupload = servers.find((url) => url.includes("nupload.my/watch/"));
+  if (nuupload) {
+    const source = await resolveNupload(nuupload);
+    if (!source) {
+      fail("nupload: no se pudo decodificar la playlist");
+    } else {
+      const chk = await checkPlaylist(source, "https://nupload.my/");
+      chk.ok ? ok(`nupload: HLS ${chk.quality}`) : fail(`nupload: ${chk.status}`);
     }
+  } else {
+    info("la pelicula de prueba no usa nuupload");
   }
+
+  // Las series enlazan primero a una temporada y despues a sus capitulos.
+  const seriesUrl = `${BASE}/serie/la-ley-de-alicia/`;
+  const series = await get(seriesUrl);
+  const seasonUrl = series.text.match(/href="(https:\/\/pelisplushd1\.ws\/temporada\/[^"]+)"/)?.[1];
+  if (!seasonUrl) { fail("serie: sin temporada"); return; }
+  const season = await get(seasonUrl);
+  const episodes = [...new Set(
+    [...season.text.matchAll(/href="(https:\/\/pelisplushd1\.ws\/episodio\/[^"]+)"/g)].map((m) => m[1]),
+  )];
+  episodes.length ? ok(`serie: ${episodes.length} episodios`) : fail("serie: sin episodios");
 }
 
 // ------------------------------------------- APIs de WordPress FastAPI
@@ -336,9 +467,17 @@ async function verifyFastApi(name, site, api, imageBase) {
   embeds.length ? ok(`reproductor: ${embeds.length} embeds (${embeds.map((e) => e.server).join(", ")})`) : fail("reproductor: sin embeds");
   for (const e of embeds) {
     if (!e.url?.includes("vimeos.net")) { info(`${e.server}: ${e.url} (otro reproductor)`); continue; }
-    const m3u8 = await vimeosM3u8(e.url, site);
+    let vimeos = null;
+    try {
+      vimeos = await vimeosResolve(e.url, site);
+    } catch (e) {
+      info(`  vimeos: ${e.message}`);
+    }
+    const m3u8 = vimeos?.data?.stream_urls?.find((url) => url.includes(".m3u8"));
     if (!m3u8) { info("  vimeos: el embed es el player de demo del sitio (sin HLS)"); continue; }
-    const chk = await checkPlaylist(m3u8);
+    const chk = await checkPlaylist(m3u8, "https://vimeos.net/", {
+      ...(vimeos.credential ? { "X-XVS-Playback": vimeos.credential } : {}),
+    });
     chk.ok ? ok(`  vimeos: HLS ${chk.quality}`) : fail(`  vimeos: ${chk.status}`);
   }
 
@@ -407,7 +546,7 @@ async function verifyAnimeOnline() {
     if (opt) {
       const attr = (n) => opt.match(new RegExp(`data-${n}=['"]([^'"]*)['"]`))?.[1];
       const ajax = await post(
-        `${DOO}/wp-admin/admin-ajax.php`,
+        `${new URL(dooEps[0]).origin}/wp-admin/admin-ajax.php`,
         `action=doo_player_ajax&post=${encodeURIComponent(attr("post") ?? "")}&nume=${encodeURIComponent(attr("nume") ?? "")}&type=${encodeURIComponent(attr("type") ?? "tv")}`,
         dooEps[0],
       );
@@ -607,14 +746,30 @@ async function verifyFlixCorn() {
     info(`${s.name}: ${json.url}`);
     if (!json.url.includes("vidara")) continue;
     const fileCode = json.url.split("/e/").pop().split("?")[0];
-    const st = await fetch("https://vidaraa.cc/api/stream", {
-      method: "POST",
-      headers: { "User-Agent": UA, "Content-Type": "application/json", Referer: json.url },
-      body: JSON.stringify({ filecode: fileCode, device: "web", codecs: [] }),
-    });
-    const sj = await st.json().catch(() => null);
-    if (!sj?.streaming_url) { fail("  vidara: sin streaming_url"); continue; }
-    const chk = await checkPlaylist(sj.streaming_url);
+    const playerPage = await get(json.url, { Referer: BASE + epUrl });
+    const mirror = playerPage.text.match(/var\s+MIRROR\s*=\s*['"]([^'"]+)/)?.[1];
+    const origins = [...new Set([
+      mirror ? mirror.split("/e/")[0] : null,
+      json.url.split("/e/")[0],
+      "https://vidaraa.cc",
+    ].filter(Boolean))];
+    let streaming = null;
+    for (const origin of origins) {
+      const st = await fetch(`${origin}/api/stream`, {
+        method: "POST",
+        headers: {
+          "User-Agent": UA,
+          "Content-Type": "application/json",
+          Referer: json.url,
+          Origin: origin,
+        },
+        body: JSON.stringify({ filecode: fileCode, device: "web", codecs: [] }),
+      });
+      const sj = await st.json().catch(() => null);
+      if (sj?.streaming_url) { streaming = sj.streaming_url; break; }
+    }
+    if (!streaming) { fail("  vidara: sin streaming_url"); continue; }
+    const chk = await checkPlaylist(streaming, json.url);
     chk.ok ? ok(`  vidara: HLS ${chk.quality}`) : fail(`  vidara: ${chk.status}`);
   }
 }
@@ -686,11 +841,22 @@ async function verifySeriesLan() {
   iframe ? ok(`player: iframe vimeos`) : fail("player: sin iframe");
   if (!iframe) return;
 
-  const v = await get(iframe, { Referer: ep.player_url });
-  const m = v.text.match(/window\.VIDAPI_CF_STREAM_RESPONSE\s*=\s*(\{[\s\S]*?\});/);
-  if (!m) { fail("vimeos: sin VIDAPI_CF_STREAM_RESPONSE"); return; }
-  const data = JSON.parse(m[1]).data;
-  const chk = await checkPlaylist(data.stream_urls?.[0]);
+  let resolved;
+  try {
+    resolved = await vimeosResolve(iframe, ep.player_url);
+  } catch (e) {
+    fail(`vimeos: ${e.message}`);
+    return;
+  }
+  if (!resolved) { fail("vimeos: sin respuesta de stream"); return; }
+  ok(`vimeos: reto pg_challenge resuelto (POST ${resolved.challengeStatus})`);
+
+  const data = resolved.data;
+  const m3u8 = data.stream_urls?.[0];
+  if (!m3u8) { fail("vimeos: sin URL HLS"); return; }
+  const chk = await checkPlaylist(m3u8, "https://vimeos.net/", {
+    ...(resolved.credential ? { "X-XVS-Playback": resolved.credential } : {}),
+  });
   chk.ok ? ok(`vimeos: HLS ${chk.quality}`) : fail(`vimeos: ${chk.status}`);
   if (data.default_subs) info(`subtitulos: ${data.default_subs.length}`);
 }
@@ -747,7 +913,7 @@ function solveAnubis(randomData, difficulty) {
 }
 
 /** Lee y descifra los servidores de un reproductor EMBED69 (AES-256-CBC). */
-async function embed69Links(url, referer) {
+async function embed69Links(url, referer, normalizeHosts = true) {
   const { html, anubis } = await fetchEmbed69(url, referer);
   const rawData = html.match(/let dataLink\s*=\s*(\[[\s\S]*?\]);/)?.[1];
   const challenge = html.match(/LINK_CHALLENGE\s*=\s*'([^']+)'/)?.[1];
@@ -761,20 +927,122 @@ async function embed69Links(url, referer) {
         const raw = Buffer.from(server.link, "base64");
         const decipher = crypto.createDecipheriv("aes-256-cbc", key, raw.subarray(0, 16));
         const plain = Buffer.concat([decipher.update(raw.subarray(16)), decipher.final()]).toString("utf8").replace(/`/g, "").trim();
-        if (plain.startsWith("http")) links.push({ name: `${file.video_language}/${server.servername}`, url: fixHost(plain) });
+        if (plain.startsWith("http")) links.push({
+          name: `${file.video_language}/${server.servername}`,
+          url: normalizeHosts ? fixHost(plain) : plain,
+        });
       } catch {}
     }
   }
   return { links, anubis };
 }
 
-/** Resuelve un reproductor vimeos (P.A.C.K.E.R) al m3u8. */
-async function vimeosM3u8(embedUrl, referer) {
-  const r = await fetch(embedUrl, { headers: { "User-Agent": UA, Referer: referer } });
-  const unpacked = UNPACK(await r.text());
+/** Resuelve el reto pg_challenge de vimeos y devuelve datos + credencial HLS. */
+async function vimeosResolve(embedUrl, referer) {
+  const first = await get(embedUrl, { Referer: referer, "Cache-Control": "no-cache" });
+  let html = first.text;
+  const form = html.match(
+    /<form\b[^>]*\bid=["']playback["'][^>]*>[\s\S]*?<\/form>/i,
+  )?.[0];
+
+  let challengeStatus = first.status;
+  if (form) {
+    const openingTag = form.match(/^<form\b[^>]*>/i)?.[0] || "";
+    const actionValue = htmlAttribute(openingTag, "action");
+    if (!actionValue) throw new Error("vimeos: formulario sin action");
+    const action = new URL(decodeHtmlEntities(actionValue), embedUrl).href;
+
+    const fields = new URLSearchParams();
+    for (const tag of form.match(/<input\b[^>]*>/gi) || []) {
+      const name = htmlAttribute(tag, "name");
+      if (!name || htmlAttribute(tag, "disabled") !== null) continue;
+      const type = (htmlAttribute(tag, "type") || "text").toLowerCase();
+      if (
+        (type === "checkbox" || type === "radio") &&
+        htmlAttribute(tag, "checked") === null
+      ) {
+        continue;
+      }
+      fields.append(
+        decodeHtmlEntities(name),
+        decodeHtmlEntities(htmlAttribute(tag, "value") || ""),
+      );
+    }
+    if (!fields.get("pg_challenge")) throw new Error("vimeos: formulario sin pg_challenge");
+
+    const submitted = await retry(async () => {
+      const r = await fetch(action, {
+        method: "POST",
+        headers: {
+          "User-Agent": UA,
+          "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+          Referer: embedUrl,
+          Origin: new URL(action).origin,
+          "Cache-Control": "no-cache",
+          ...(cookiesFor(action) ? { Cookie: cookiesFor(action) } : {}),
+        },
+        body: fields,
+      });
+      absorbCookies(action, r);
+      return {
+        status: r.status,
+        url: r.url,
+        headers: r.headers,
+        text: await r.text(),
+      };
+    });
+    challengeStatus = submitted.status;
+    if (submitted.status < 200 || submitted.status >= 300) {
+      throw new Error(`vimeos: POST del reto devolvio ${submitted.status}`);
+    }
+    html = submitted.text;
+  }
+
+  const response = jsonObjectAfter(html, "window.VIDAPI_CF_STREAM_RESPONSE");
+  if (response?.data) {
+    const config = jsonObjectAfter(html, "const CONFIG");
+    const credential = config?.pgRuntimeGrant?.credential || null;
+    return { data: response.data, credential, challengeStatus };
+  }
+
+  // Formato antiguo P.A.C.K.E.R.
+  const unpacked = UNPACK(html);
   if (!unpacked) return null;
   const files = [...unpacked.matchAll(/file\s*:\s*"(https?:\/\/[^"]+)"/g)].map((m) => m[1]);
-  return files.find((f) => f.includes(".m3u8")) || null;
+  const m3u8 = files.find((f) => f.includes(".m3u8"));
+  return m3u8
+    ? { data: { stream_urls: [m3u8] }, credential: null, challengeStatus }
+    : null;
+}
+
+/** Resuelve la respuesta actual de vimeos, incluido su formulario anti-bot. */
+async function vimeosData(embedUrl, referer) {
+  return (await vimeosResolve(embedUrl, referer))?.data || null;
+}
+
+/** Resuelve un reproductor vimeos (P.A.C.K.E.R) al m3u8. */
+async function vimeosM3u8(embedUrl, referer) {
+  const data = await vimeosData(embedUrl, referer);
+  return data?.stream_urls?.find((url) => url.includes(".m3u8")) || null;
+}
+
+/** Resuelve la playlist HLS directa de un reproductor Nuupload. */
+async function resolveNupload(pageUrl) {
+  const page = await get(pageUrl, { Referer: "https://nupload.my/" });
+  const arrayMatch = page.text.match(/var\s+\w+\s*=\s*(\[[^\]]+\]);/);
+  const offset = Number(page.text.match(
+    /String\.fromCharCode\(parseInt\(atob\(value\)\.replace\(\/\\D\/g,''\)\)\s*-\s*(\d+)\)/,
+  )?.[1]);
+  const session = page.text.match(/var\s+sesz\s*=\s*["']([^"']+)/)?.[1];
+  if (!arrayMatch || !offset || !session) return null;
+  let source = "";
+  for (const value of JSON.parse(arrayMatch[1])) {
+    const digits = Buffer.from(value, "base64").toString("utf8").replace(/\D/g, "");
+    if (!digits) return null;
+    source += String.fromCharCode(Number(digits.slice(0, 9)) - offset);
+  }
+  if (!source.startsWith("http")) return null;
+  return `${source}${source.includes("?") ? "&" : "?"}s=${session}`;
 }
 
 /** Normaliza los dominios rotados a los que los extractores de CloudStream conocen. */
@@ -821,5 +1089,6 @@ for (const name of selected) {
 }
 
 console.log(`\n${checks - failures}/${checks} comprobaciones correctas`);
+if (skipped) console.log(`${skipped} comprobaciones omitidas por el bloqueo de Cloudflare`);
 if (failures) console.log(`${failures} FALLOS`);
 process.exitCode = failures ? 1 : 0;

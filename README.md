@@ -7,7 +7,7 @@ catálogos de streaming en español latino:
 |---|---|---|---|
 | `SoloLatinoProvider` | [sololatino.net](https://sololatino.net) | Películas, series, animes y doramas | es |
 | `FlixLatamProvider` | [flixlatam.com](https://flixlatam.com) | Películas, series y animes | es |
-| `PelisPlusHDProvider` | [pelisplushd.la](https://pelisplushd.la) | Películas, series y animes | es |
+| `PelisPlusHDProvider` | [pelisplushd1.ws](https://pelisplushd1.ws) | Películas, series y animes | es |
 | `GnulaProvider` | [gnula.la](https://gnula.la) | Películas, series y animes | es |
 | `VerGnulaProvider` | [ver.gnula.one](https://ver.gnula.one) | Películas | es |
 | `CinecalidadProvider` | [cinecalidad.org](https://cinecalidad.org) | Películas, series y animes | es |
@@ -22,7 +22,8 @@ catálogos de streaming en español latino:
 > de programación). El código se ha ido verificando contra los sitios reales
 > con `tools/verify.mjs`, pero los reproductores de streaming cambian con
 > frecuencia, así que es posible que algún proveedor deje de funcionar sin
-> aviso. Si notas que uno falla, actualiza el `version` del módulo y avisa.
+> aviso. Si notas que uno falla, corrígelo y ejecuta `publicar.ps1`: la versión
+> se genera automáticamente y no hace falta editar ningún `version` a mano.
 
 La estructura sigue la [guía oficial de desarrollo de extensiones](https://recloudstream.github.io/csdocs/devs/gettingstarted/):
 un módulo Gradle por proveedor, un `repo.json` con el manifiesto del
@@ -38,8 +39,16 @@ repositorio y un workflow que publica los `.cs3` en la rama `builds`.
 ├── repo.json                     # Manifiesto del repositorio (URL para pegar en la app)
 ├── gradlew / gradlew.bat
 ├── gradle/
-├── .github/workflows/build.yml   # CI: compila y publica en la rama `builds`
+├── .github/workflows/validate-pr.yml # CI selectivo obligatorio de cada PR
+├── .github/workflows/build.yml   # Valida y publica en `builds` desde master/main
+├── publicar.ps1                  # Commit + push + seguimiento de GitHub Actions
 ├── tools/verify.mjs              # Verificación en vivo contra los sitios reales
+├── tools/changed-modules.mjs     # Selecciona los módulos/proveedores modificados
+├── tools/prepare-build.mjs       # Prepara .cs3 + manifiesto con hashes reales
+├── tools/pin-build.mjs           # Fija las URLs a un commit inmutable
+├── tools/validate-build.mjs      # Valida el conjunto publicable
+├── tools/validar-local.ps1       # Gate local: suite completa + compilación + hashes
+├── tools/proteger-rama.ps1       # Exige PR y check validate en master/main
 ├── shared/                       # Código común a todos los proveedores
 │   └── src/main/kotlin/com/anonimo00/shared/
 │       ├── Embed69.kt            # Reproductor EMBED69 + solver de Anubis
@@ -48,7 +57,7 @@ repositorio y un workflow que publica los `.cs3` en la rama `builds`.
 │       └── SearchHelper.kt       # Búsqueda con títulos alternativos (TMDB + alias)
 ├── SoloLatinoProvider/           # sololatino.net
 ├── FlixLatamProvider/            # flixlatam.com
-├── PelisPlusHDProvider/          # pelisplushd.la
+├── PelisPlusHDProvider/          # pelisplushd1.ws
 ├── GnulaProvider/                # gnula.la
 ├── VerGnulaProvider/             # ver.gnula.one
 ├── CinecalidadProvider/          # cinecalidad.org
@@ -57,7 +66,9 @@ repositorio y un workflow que publica los `.cs3` en la rama `builds`.
 ├── AnimeOnlineProvider/          # veranime.ninja + red animeonline/9anime
 ├── LatanimeProvider/             # latanime.org
 ├── SeriesLanProvider/            # serieslan.live
-└── HdfullProvider/               # hdfull.org (cuenta + ajustes)
+├── HdfullProvider/               # hdfull.org (cuenta + ajustes)
+├── DlnaCasterPlugin/             # Emisor DLNA para CloudStream
+└── TimeFixPlugin/                # Reparación de tiempos de reproducción
 ```
 
 El código de `shared/` se incrusta en cada `.cs3` mediante
@@ -72,7 +83,7 @@ próximos proveedores reutilizarán los reproductores sin duplicar código.
 > y `pluginLists`), así que si pegas el `plugins.json` da error de
 > "repositorio no encontrado".
 
-Después de que el workflow **Build** termine (publica los `.cs3` y el
+Después de que el workflow **Test Selectivo y Publicacion** termine (publica los `.cs3` y el
 `plugins.json` en la rama `builds`), pega esta URL:
 
 ```
@@ -85,8 +96,8 @@ También funciona la de la rama principal:
 https://raw.githubusercontent.com/Anonimo-00/MiPlugin/master/repo.json
 ```
 
-Una vez añadido el repositorio, en la lista de extensiones aparecerán los doce
-proveedores para instalar.
+Una vez añadido el repositorio, en la lista de extensiones aparecerán las
+catorce extensiones para instalar.
 
 ### HDFull: usuario y contraseña
 
@@ -110,7 +121,7 @@ Los sitios ofrecen **varias fuentes por título**, no una sola:
 |---|---|---|
 | sololatino.net | 2 HLS + 6 embebidas | `player.pelisserieshoy.com` (LAT y SUB) + `embed69.org` (LAT/SUB × 3 servidores) |
 | flixlatam.com | 6 embebidas | iframe `embed69.org/f/<id>` (antes `/vidurl/`) → `dataLink` (LAT/SUB × streamwish, voe, vidhide) |
-| pelisplushd.la | 3 embebidas | `li[data-url]` / `#link_url span[url]` (streamwish, vidhide, vidara) |
+| pelisplushd1.ws | 3 embebidas | `li[data-url]` / `#link_url span[url]` (streamwish, vidhide, vidara) |
 | gnula.la | 1 por reproductor | `/wp-api/v1/player` → vimeos (P.A.C.K.E.R) |
 | cinecalidad.org | 2 por reproductor | `/wp-api/v1/player` → voe + vimeos |
 | ver.gnula.one | 3 embebidas | `a.gn-srv` → página intermedia → iframe (vidara, streamwish, vidhide) |
@@ -124,7 +135,8 @@ Los sitios ofrecen **varias fuentes por título**, no una sola:
 ## Verificar los enlaces
 
 `tools/verify.mjs` reproduce la lógica de los proveedores contra los sitios
-reales (mismos selectores) y comprueba, para los doce:
+reales (mismos selectores) y comprueba, para los once proveedores públicos
+sin credenciales:
 
 1. que el catálogo devuelve contenido,
 2. que el buscador devuelve resultados **relevantes** para la consulta,
@@ -137,7 +149,10 @@ node tools/verify.mjs              # todos
 node tools/verify.mjs gnula        # solo uno
 ```
 
-La última ejecución daba **72/72 comprobaciones correctas**.
+La última ejecución daba **67/67 comprobaciones correctas**; además, una
+comprobación de catálogo/búsqueda/ficha de SoloLatino quedó omitida porque
+Cloudflare bloquea al cliente Node. Su reproductor EMBED69 y el HLS sí se
+verificaron.
 
 ## Detalles de compatibilidad con CloudStream
 
@@ -153,9 +168,11 @@ Cosas que hacen que las extensiones funcionen bien en la app:
   contra el `fileHash` del `plugins.json`. Sin más, la CDN puede servir el
   `.cs3` viejo mientras el `plugins.json` ya trae el hash nuevo y la descarga
   falla con *"Extension hash mismatch"* (pasaba al descargar todo de golpe).
-  El workflow añade el hash a la url de cada plugin
-  (`...cs3?v=sha256-...`), así que cada url apunta siempre al archivo exacto
-  que describe y el hash nunca falla.
+  El workflow calcula el hash y el tamaño **después de copiar los `.cs3`**. Luego
+  guarda los bytes en un commit de la rama `builds` y hace que el manifiesto
+  apunte a ese commit inmutable (`raw.githubusercontent.com/.../<commit>/...cs3`).
+  Así, aunque GitHub o CloudStream cacheen el manifiesto y los archivos en
+  momentos distintos, ambos describen siempre el mismo SHA-256.
 - **Reintentos en el CI**: el plugin de CloudStream se resuelve como
   `-SNAPSHOT` desde jitpack y falla de vez en cuando; el workflow reintenta
   hasta tres veces y, si persiste, saca el error como *annotation* del run.
@@ -237,9 +254,93 @@ Su `main.js` salta a uno de los dominios principales (`audinifer.com`,
 `hanerix.com`, `vibuxer.com`); en el dominio bueno ya viene la playlist
 empaquetada (`links.hls4`).
 
+## Publicar cambios
+
+La publicación diaria se hace con un solo comando. Necesitas GitHub CLI una
+sola vez:
+
+```powershell
+winget install --id GitHub.cli -e
+gh auth login
+```
+
+Comprueba la sesión y publica:
+
+```powershell
+gh auth status
+.\publicar.ps1 -Mensaje "Corregir reproductor de PelisPlusHD"
+```
+
+`publicar.ps1` ejecuta primero `tools/validar-local.ps1`. Si falla **no crea
+commit, no sube una rama y no publica una versión**. La validación local
+comprueba la suite funcional completa, ejecuta el `ProviderTest` de los catorce
+módulos, compila todas las extensiones y prepara un directorio limpio con los
+SHA-256 y tamaños reales.
+
+Después crea un commit con un mensaje convencional en español, sube una rama
+`automation/...` (nunca hace push directo a `master`), abre un PR y espera el
+check `validate`. Solo si GitHub confirma que todas las pruebas pasan fusiona
+el PR; después sigue el workflow que publica la rama `builds`.
+
+El flujo de CI tiene tres etapas:
+
+1. `validate-pr.yml` valida cada PR: detecta los módulos modificados, ejecuta
+   sus `testDebugUnitTest`, lanza el `ProviderTest.kt` compartido y también
+   pasa la suite funcional completa. Este workflow tiene su propio contador,
+   por lo que validar un PR no consume el número de la publicación.
+2. `validate` en `build.yml` se ejecuta después del push a `master`/`main`:
+   compila todas las extensiones con `GITHUB_RUN_NUMBER` como versión común,
+   recalcula `fileHash` y `fileSize` desde los `.cs3` finales, valida también
+   `repo.json` y guarda exactamente esos bytes como artefacto validado.
+3. `publish` (solo `master`/`main`) descarga ese mismo artefacto, crea un
+   commit inmutable con los `.cs3` y otro con el manifiesto que apunta a ese
+   commit. Finalmente comprueba que todas las URL públicas tienen el mismo
+   SHA-256 y tamaño.
+
+Los dos workflows usan una cache de Gradle y cinco reintentos con espera
+creciente para evitar que un HTTP 429 transitorio de Maven Central detenga la
+publicación. `build.yml` se ejecuta también para cambios de documentación:
+así el script nunca espera una publicación que GitHub no haya iniciado.
+
+Así, la validación del PR no consume el contador de `build.yml`: el siguiente
+workflow que publique desde la rama principal conserva el número global
+esperado (64 después del run 63 actual).
+
+### Bootstrap y protección de la rama
+
+GitHub no puede ejecutar un workflow `pull_request` nuevo antes de que su
+archivo exista en la rama principal. `publicar.ps1` detecta ese único caso:
+registra un check de bootstrap con la validación local completa, exige que el
+PR pase ese check y **no publica ningún `.cs3` hasta que `build.yml` termine
+correctamente en GitHub Actions**. Inmediatamente después del merge, la
+protección se cambia al modo estricto, ligado a la aplicación GitHub Actions.
+
+En los PR siguientes, `validate-pr.yml` ya está activo y el check `validate`
+debe proceder de GitHub Actions. La rama principal queda protegida antes de
+cualquier fusión y no permite push directo, force-push ni eliminaciones.
+Si se necesita reaplicarla de forma manual:
+
+```powershell
+.\tools\proteger-rama.ps1 -Branch master
+```
+
+Los commits usan mensajes como `fix(proveedores): actualizar PelisPlusHD` o
+`chore(ci): robustecer pruebas y publicacion automatica`. El mensaje se deriva
+de los archivos modificados cuando no se indica `-Mensaje`.
+
+Los archivos locales de pruebas, capturas, logs, secretos, compilaciones y
+resultados de pruebas están en `.gitignore`. `cs-player.png` y
+`tools/emulator.ps1` se conservan en el PC, pero no se publican.
+
 ## Compilar localmente
 
 Requiere JDK 17 y el SDK de Android (compila con `compileSdk 35`).
+
+Para ejecutar el mismo control de calidad que bloquea la publicación:
+
+```powershell
+.\tools\validar-local.ps1
+```
 
 En Windows:
 
@@ -264,7 +365,7 @@ proveedor), y después el catálogo, la búsqueda y la ficha.
 
 | # | Sitio | Estado |
 |---|---|---|
-| 1 | <https://pelisplushd.mx/> | Hecho (el sitio real es `pelisplushd.la`) |
+| 1 | <https://pelisplushd.mx/> | Hecho (el sitio real es `pelisplushd1.ws`) |
 | 2 | <https://verpeliculasultra.com/> | Hecho |
 | 3 | <https://www.flixcorn.net/> | Hecho |
 | 4 | <https://wnv5.gnula.cc/> | Hecho (el sitio real es `gnula.la`; el `.cc` está bloqueado por Cloudflare incluso en navegador) |
@@ -286,5 +387,7 @@ CloudStream.
 
 ## Nota
 
-Cada vez que cambies el código, sube `version = N` en el `build.gradle.kts` del
-módulo para que la app detecte la actualización.
+La versión ya no se edita a mano. `build.gradle.kts` la toma de
+`GITHUB_RUN_NUMBER`, por lo que cada publicación de `build.yml` genera un
+número nuevo para todos los módulos y la app detecta la actualización. El
+workflow independiente de validación de PR no consume ese contador.
