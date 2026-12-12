@@ -208,10 +208,10 @@
     },
     {
         "iconUrl": "https://sololatino.net/images/logo.png",
-        "fileHash": "sha256-382d428a65e82eedf4cfb47cdf3bf3e7ba511533d262c510fda76c3a53918ba7",
+        "fileHash": "sha256-33284e18efee58185d3b32daf3253c338588eb90bf6d6f5e2b3411f952a0456f",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/Anonimo-00/MiPlugin",
-        "fileSize": 151186,
+        "fileSize": 151185,
         "status": 1,
         "language": "es",
         "authors": [
@@ -224,10 +224,10 @@
             "Cartoon",
             "AsianDrama"
         ],
-        "version": 33,
+        "version": 34,
         "internalName": "SoloLatinoProvider",
         "description": "Peliculas, series, animes y doramas en espanol latino desde sololatino.net",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/builds/SoloLatinoProvider.cs3?v=sha256382d428a65e82eedf4cfb47cdf3bf3e7ba511533d262c510fda76c3a53918ba7",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/builds/SoloLatinoProvider.cs3?v=sha25633284e18efee58185d3b32daf3253c338588eb90bf6d6f5e2b3411f952a0456f",
         "name": "SoloLatinoProvider"
     },
     {
