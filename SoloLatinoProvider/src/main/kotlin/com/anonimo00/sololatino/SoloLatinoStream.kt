@@ -30,7 +30,7 @@ internal object SoloLatinoStream {
     private const val LOAD_TIMEOUT_MS = 8_000L
 
     /** Tiempo maximo para comprobar que una fuente responde. */
-    private const val VERIFY_TIMEOUT_MS = 6_000L
+    private const val VERIFY_TIMEOUT_MS = 3_000L
 
     /** Fuentes que el reproductor deja en su javascript. */
     private val SOURCE_REGEX = Regex("\"(hls\\d*|file)\"\\s*:\\s*\"([^\"]+)\"")

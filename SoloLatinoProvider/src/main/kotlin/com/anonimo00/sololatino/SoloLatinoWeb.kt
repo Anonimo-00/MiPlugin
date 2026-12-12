@@ -121,7 +121,7 @@ internal object SoloLatinoWeb {
      * con ocho peticiones seguidas ya lo hacia. Separando las peticiones el
      * ritmo parece el de una persona.
      */
-    private const val MIN_GAP_MS = 4_000L
+    private const val MIN_GAP_MS = 2_000L
 
     /** Momento de la ultima peticion hecha al sitio. */
     private var lastRequestAt = 0L
@@ -143,7 +143,7 @@ internal object SoloLatinoWeb {
     private const val MAX_REQUESTS = 6
 
     /** Ventana del cupo, en milisegundos. */
-    private const val WINDOW_MS = 180_000L
+    private const val WINDOW_MS = 90_000L
 
     /** Espera maxima a que se libere el cupo. */
     private const val QUOTA_WAIT_MS = 45_000L
