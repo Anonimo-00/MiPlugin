@@ -7,6 +7,9 @@ import org.gradle.api.tasks.testing.Test
 buildscript {
     repositories {
         google()
+        // Espejo oficial de Maven Central en Google Cloud Storage. Se consulta
+        // primero para evitar los HTTP 429 del endpoint principal en Actions.
+        maven("https://maven-central.storage-download.googleapis.com/maven2/")
         mavenCentral()
         // Shitpack repo which contains our tools and dependencies
         maven("https://jitpack.io")
@@ -23,6 +26,9 @@ buildscript {
 allprojects {
     repositories {
         google()
+        // Espejo oficial de Maven Central en Google Cloud Storage. Se consulta
+        // primero para evitar los HTTP 429 del endpoint principal en Actions.
+        maven("https://maven-central.storage-download.googleapis.com/maven2/")
         mavenCentral()
         maven("https://jitpack.io")
     }

@@ -57,7 +57,21 @@ jobs:
             tasks="$tasks :${module}:testDebugUnitTest"
           done
           echo "Tareas: $tasks"
-          ./gradlew $tasks --stacktrace
+          tested=0
+          for attempt in 1 2 3 4 5; do
+            if ./gradlew $tasks --stacktrace; then
+              tested=1
+              break
+            fi
+            if [ "$attempt" -lt 5 ]; then
+              delay=$((attempt * 45))
+              echo "::warning::Las pruebas Gradle fallaron en el intento $attempt; se reintentan en ${delay} s"
+              sleep "$delay"
+            fi
+          done
+          if [ "$tested" != "1" ]; then
+            exit 1
+          fi
 
       - name: Verificar la suite funcional completa
         working-directory: src
