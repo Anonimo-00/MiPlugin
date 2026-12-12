@@ -342,9 +342,14 @@ class SoloLatinoProvider : MainAPI() {
             coroutineScope {
                 links.filter { it.kind == SoloLatinoKind.EMBED }.map { embed ->
                     async {
-                        runCatching {
+                        val ok = runCatching {
                             loadExtractor(embed.url, embed.referer, subtitleCallback, callback)
-                        }
+                        }.getOrDefault(false)
+                        android.util.Log.d(
+                            SoloLatinoWeb.TAG,
+                            "extractor ${embed.name} (${embed.url.take(60)}) -> $ok",
+                        )
+                        ok
                     }
                 }.awaitAll()
             }

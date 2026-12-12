@@ -319,18 +319,31 @@ internal object SoloLatinoPlayer {
         if (servers.isEmpty()) return emptyList()
 
         val links = LinkedHashMap<String, SoloLatinoLink>()
-        // Vidhide se abre en el navegador porque su dominio rotado no lo
-        // reconoce ningun extractor de CloudStream. Streamwish tambien se
-        // intenta en el navegador: su pagina carga el reproductor con
-        // javascript y a veces deja el HLS directo en el DOM.
+        // Vidhide y Streamwish se abren en el navegador: a veces dejan un HLS
+        // directo en el DOM. Si no sacan nada, se dejan como EMBED para que
+        // CloudStream los resuelva con su extractor.
         for (server in servers.filter { isVidhide(it.name) || isStreamwish(it.name) }) {
-            for (link in SoloLatinoStream.resolve(server.name, server.url, server.referer)) {
+            val direct = SoloLatinoStream.resolve(server.name, server.url, server.referer)
+            var gotDirect = false
+            for (link in direct) {
                 links.putIfAbsent(link.url, link)
+                gotDirect = true
+            }
+            if (!gotDirect) {
+                val embedUrl = Embed69.fixHost(server.url)
+                links.putIfAbsent(
+                    "embed:$embedUrl",
+                    SoloLatinoLink(
+                        server.name,
+                        embedUrl,
+                        SoloLatinoKind.EMBED,
+                        referer = server.referer,
+                    ),
+                )
             }
         }
         // El resto (Voe...) se deja como EMBED, con el dominio que conocen
-        // los extractores de CloudStream. No se resuelven aqui para no abrir
-        // un reproductor por cada uno.
+        // los extractores de CloudStream.
         for (server in servers) {
             if (isVidhide(server.name) || isStreamwish(server.name)) continue
             val embedUrl = Embed69.fixHost(server.url)
