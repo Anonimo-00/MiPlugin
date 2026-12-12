@@ -306,18 +306,14 @@ Así, la validación del PR no consume el contador de `build.yml`: el siguiente
 workflow que publique desde la rama principal conserva el número global
 esperado (64 después del run 63 actual).
 
-### Bootstrap y protección de la rama
+### Protección de la rama
 
-GitHub no puede ejecutar un workflow `pull_request` nuevo antes de que su
-archivo exista en la rama principal. `publicar.ps1` detecta ese único caso:
-registra un check de bootstrap con la validación local completa, exige que el
-PR pase ese check y **no publica ningún `.cs3` hasta que `build.yml` termine
-correctamente en GitHub Actions**. Inmediatamente después del merge, la
-protección se cambia al modo estricto, ligado a la aplicación GitHub Actions.
+`publicar.ps1` espera el check `validate` emitido por GitHub Actions y activa
+la protección de la rama principal **antes de fusionar**. La protección exige
+PR y el check `validate` ligado a la aplicación GitHub Actions; también impide
+push directo, force-push y eliminaciones. La publicación de los `.cs3` queda
+además bloqueada hasta que `build.yml` termine correctamente.
 
-En los PR siguientes, `validate-pr.yml` ya está activo y el check `validate`
-debe proceder de GitHub Actions. La rama principal queda protegida antes de
-cualquier fusión y no permite push directo, force-push ni eliminaciones.
 Si se necesita reaplicarla de forma manual:
 
 ```powershell

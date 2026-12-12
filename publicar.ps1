@@ -58,57 +58,6 @@ function Invoke-NativeText {
     throw "GitHub no respondio despues de $Attempts intentos. No se ha modificado la rama."
 }
 
-function New-BootstrapValidationCheck {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$Repository,
-        [Parameter(Mandatory = $true)]
-        [int]$PullRequestNumber,
-        [Parameter(Mandatory = $true)]
-        [string]$HeadSha,
-        [Parameter(Mandatory = $true)]
-        [string]$PullRequestUrl
-    )
-
-    # GitHub no ejecuta un workflow pull_request nuevo hasta que su archivo
-    # existe en la rama principal. Para el unico PR de bootstrap se registra
-    # un check GitHub con el resultado de la validacion local completa. El
-    # workflow de push sigue siendo obligatorio y bloquea la publicacion de
-    # los artefactos si la CI falla.
-    $completedAt = (Get-Date).ToUniversalTime().ToString("o")
-    $payload = @{
-        name = "validate"
-        head_sha = $HeadSha
-        status = "completed"
-        conclusion = "success"
-        started_at = $completedAt
-        completed_at = $completedAt
-        details_url = $PullRequestUrl
-        output = @{
-            title = "Validacion local de bootstrap superada"
-            summary = @"
-Se ejecutaron la suite funcional en vivo, la compilacion de los 14 modulos, ProviderTest y la validacion de hashes/tamanos.
-
-Este es el check de bootstrap: `validate-pr.yml` todavia no existe en la rama principal, por lo que GitHub no puede ejecutar ese workflow antes de integrarlo. La publicacion de los `.cs3` sigue bloqueada hasta que `build.yml` termine correctamente en GitHub Actions.
-"@
-        }
-    } | ConvertTo-Json -Depth 6
-
-    $temp = Join-Path ([IO.Path]::GetTempPath()) "miplugin-bootstrap-check.json"
-    try {
-        [IO.File]::WriteAllText($temp, $payload, (New-Object Text.UTF8Encoding($false)))
-        try {
-            $null = Invoke-NativeText { & gh api --method POST "repos/$Repository/check-runs" --input $temp }
-        }
-        catch {
-            throw "No se pudo registrar el check de bootstrap del PR #$PullRequestNumber."
-        }
-    }
-    finally {
-        Remove-Item $temp -Force -ErrorAction SilentlyContinue
-    }
-}
-
 $root = $PSScriptRoot
 Push-Location $root
 try {
@@ -126,21 +75,6 @@ try {
     $defaultBranch = Invoke-NativeText { & gh repo view --json defaultBranchRef --jq ".defaultBranchRef.name" }
     if (-not $repo -or -not $defaultBranch) {
         throw "No se pudo determinar el repositorio o la rama principal."
-    }
-
-    # GitHub solo activa un workflow pull_request cuando su archivo ya existe
-    # en la rama principal. Se consulta el arbol para no confundir un 404 con
-    # un fallo temporal de TLS al aplicar la proteccion.
-    $treeJson = Invoke-NativeText { & gh api "repos/$repo/git/trees/${defaultBranch}?recursive=1" }
-    $tree = $treeJson | ConvertFrom-Json
-    $validationWorkflowActive = @(
-        $tree.tree | Where-Object { $_.path -eq ".github/workflows/validate-pr.yml" }
-    ).Count -gt 0
-    if ($validationWorkflowActive) {
-        Write-Host "CI de PR activa: se exigira el check real de GitHub Actions." -ForegroundColor Cyan
-    }
-    else {
-        Write-Host "CI de PR todavia no activa: se usara el check de bootstrap de este primer PR." -ForegroundColor Yellow
     }
 
     $originalBranch = (& git branch --show-current).Trim()
@@ -202,12 +136,6 @@ try {
         $prNumber = [int]$prs[0].number
         $prUrl = [string]$prs[0].url
     } else {
-        $ciNote = if ($validationWorkflowActive) {
-            "El workflow **validate** repetira estas comprobaciones antes de permitir el merge."
-        }
-        else {
-            "Primer PR de bootstrap: GitHub activara **validate** para los siguientes PR. La CI de publicacion seguira siendo obligatoria antes de entregar los `.cs3`."
-        }
         $body = @"
 ## Validacion previa
 - [x] Suite funcional completa ejecutada en el PC
@@ -215,7 +143,7 @@ try {
 - [x] SHA-256 y tamanos calculados desde los bytes finales
 - [x] Archivos locales excluidos por .gitignore
 
-$ciNote
+El workflow **validate** repetira estas comprobaciones antes de permitir el merge.
 "@
         $prUrl = Invoke-NativeText { & gh pr create --base $defaultBranch --head $branch --title $Mensaje --body $body }
         if (-not $prUrl) { throw "No se pudo crear el PR." }
@@ -225,14 +153,8 @@ $ciNote
     }
 
     Write-Host "PR #${prNumber}: $prUrl" -ForegroundColor Cyan
-    $headSha = Invoke-NativeText { & gh pr view $prNumber --json headRefOid --jq ".headRefOid" }
-    if (-not $headSha -or $headSha -eq "null") {
-        throw "No se pudo determinar el commit del PR #$prNumber."
-    }
-
     Write-Host "Esperando las comprobaciones obligatorias..." -ForegroundColor Cyan
     $checksReady = $false
-    $bootstrapCheckCreated = $false
     for ($attempt = 1; $attempt -le 180; $attempt++) {
         # gh pr checks devuelve codigo distinto de cero mientras aun no hay
         # checks. Windows PowerShell 5.1 no debe convertir ese estado
@@ -247,63 +169,26 @@ $ciNote
             $ErrorActionPreference = $previousPreference
         }
         if ($checksJson) {
-            try {
-                $parsedChecks = $checksJson | ConvertFrom-Json
-                $checks = @($parsedChecks)
-                $failed = @($checks | Where-Object {
-                    $_.bucket -in @("fail", "cancel") -or
-                    $_.state -in @("FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE")
-                })
-                if ($failed.Count -gt 0) {
-                    & gh pr checks $prNumber
-                    throw "Una comprobacion del PR fallo. La rama principal no sera modificada."
-                }
-                $pending = @($checks | Where-Object {
-                    $_.bucket -eq "pending" -or $_.state -in @("PENDING", "QUEUED", "IN_PROGRESS")
-                })
-                $validateChecks = @($checks | Where-Object { $_.name -eq "validate" })
-                $required = @($validateChecks | Where-Object { $_.bucket -eq "pass" })
-                if ($required.Count -ge 1 -and $pending.Count -eq 0) {
-                    $checksReady = $true
-                    break
-                }
-
-                # Si el workflow de PR no existe todavia en la rama principal,
-                # GitHub no puede emitir el check. Tras un minuto de espera se
-                # registra el check de bootstrap; la CI de push seguira siendo
-                # obligatoria antes de publicar los .cs3.
-                if (
-                    -not $validationWorkflowActive -and
-                    -not $bootstrapCheckCreated -and
-                    $validateChecks.Count -eq 0 -and
-                    $attempt -ge 6
-                ) {
-                    Write-Host "Registrando el check de bootstrap del primer PR..." -ForegroundColor Yellow
-                    New-BootstrapValidationCheck `
-                        -Repository $repo `
-                        -PullRequestNumber $prNumber `
-                        -HeadSha $headSha `
-                        -PullRequestUrl $prUrl
-                    $bootstrapCheckCreated = $true
-                }
+            $parsedChecks = $checksJson | ConvertFrom-Json
+            $checks = @($parsedChecks)
+            $failed = @($checks | Where-Object {
+                $_.bucket -in @("fail", "cancel") -or
+                $_.state -in @("FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE")
+            })
+            if ($failed.Count -gt 0) {
+                & gh pr checks $prNumber
+                throw "Una comprobacion del PR fallo. La rama principal no sera modificada."
             }
-            catch {
-                if ($_.Exception.Message -like "Una comprobacion del PR fallo*") { throw }
-                if ($_.Exception.Message -like "No se pudo registrar el check de bootstrap*") { throw }
+            $pending = @($checks | Where-Object {
+                $_.bucket -eq "pending" -or $_.state -in @("PENDING", "QUEUED", "IN_PROGRESS")
+            })
+            $required = @($checks | Where-Object {
+                $_.name -eq "validate" -and $_.bucket -eq "pass"
+            })
+            if ($required.Count -ge 1 -and $pending.Count -eq 0) {
+                $checksReady = $true
+                break
             }
-        }
-        elseif (
-            -not $validationWorkflowActive -and
-            -not $bootstrapCheckCreated -and
-            $attempt -ge 6
-        ) {
-            Write-Host "Registrando el check de bootstrap del primer PR..." -ForegroundColor Yellow
-            New-BootstrapValidationCheck `
-                -Repository $repo `
-                -PullRequestNumber $prNumber `
-                -HeadSha $headSha `
-                -PullRequestUrl $prUrl
-            $bootstrapCheckCreated = $true
         }
         Start-Sleep -Seconds 10
     }
@@ -312,15 +197,10 @@ $ciNote
         throw "Se agoto el tiempo esperando las comprobaciones del PR #$prNumber."
     }
 
-    # La proteccion debe existir antes de fusionar. En el bootstrap se acepta
-    # el check local; despues se cambia a un check ligado a GitHub Actions.
+    # La proteccion debe existir antes de fusionar y exigir el check real
+    # emitido por GitHub Actions.
     Write-Host "Aplicando la proteccion obligatoria de la rama principal..." -ForegroundColor Cyan
-    if ($validationWorkflowActive) {
-        & "$root/tools/proteger-rama.ps1" -Branch $defaultBranch
-    }
-    else {
-        & "$root/tools/proteger-rama.ps1" -Branch $defaultBranch -AllowExternalCheck
-    }
+    & "$root/tools/proteger-rama.ps1" -Branch $defaultBranch
     if ($LASTEXITCODE -ne 0) {
         throw "No se pudo proteger la rama '$defaultBranch'. El PR no se fusionara."
     }
@@ -341,9 +221,8 @@ $ciNote
         throw "El PR se fusiono, pero no se pudo obtener el commit final."
     }
 
-    # El workflow de PR ya forma parte de la rama principal. Se cambia la
-    # proteccion de bootstrap al modo estricto ligado a GitHub Actions antes
-    # de seguir esperando la publicacion.
+    # Se vuelve a verificar la proteccion estricta ligada a GitHub Actions
+    # antes de seguir esperando la publicacion.
     Write-Host "Asegurando la proteccion estricta de la rama principal..." -ForegroundColor Cyan
     & "$root/tools/proteger-rama.ps1" -Branch $defaultBranch
     if ($LASTEXITCODE -ne 0) {
