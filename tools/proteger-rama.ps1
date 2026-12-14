@@ -73,7 +73,9 @@ $body = @{
     required_status_checks = $requiredStatusChecks
     enforce_admins = $true
     required_pull_request_reviews = @{
-        dismissal_restrictions = @{}
+        # Sin `dismissal_restrictions`: un objeto vacio se interpreta como
+        # restricciones de usuarios o equipos y GitHub solo lo admite en
+        # repositorios de organizacion (este repositorio es personal).
         dismiss_stale_reviews = $false
         require_code_owner_reviews = $false
         required_approving_review_count = 0
