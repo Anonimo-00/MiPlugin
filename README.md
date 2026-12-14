@@ -401,18 +401,23 @@ gh auth login
 
 ### Qué publica `build.yml`
 
-1. Compila con `GITHUB_RUN_NUMBER` como versión común (así la app detecta la
-   actualización sin tocar ningún `version` a mano).
-2. `prepare-build.mjs` recalcula `fileHash` (SHA-256) y `fileSize` **desde los
+1. Calcula la **versión**: `max(nº de ejecución, versión publicada + 1)`. La
+   versión nunca retrocede, aunque la publicación anterior se hiciera a mano y
+   el contador del workflow quedara desincronizado (`tools/next-version.mjs`).
+   El número llega a Gradle por `PLUGIN_VERSION` (las variables `GITHUB_*` son
+   reservadas y no se pueden sobreescribir de forma fiable).
+2. Compila con esa versión común (así la app detecta la actualización sin
+   tocar ningún `version` a mano).
+3. `prepare-build.mjs` recalcula `fileHash` (SHA-256) y `fileSize` **desde los
    bytes finales**.
-3. `validate-build.mjs` comprueba que el conjunto de `.cs3` coincide
+4. `validate-build.mjs` comprueba que el conjunto de `.cs3` coincide
    exactamente con el manifiesto, que los hashes y tamaños son correctos, que
    las URL identifican los bytes de forma segura y que `repo.json` es válido.
-4. Se sube un **primer commit** a `builds` solo con los `.cs3` y un **segundo**
+5. Se sube un **primer commit** a `builds` solo con los `.cs3` y un **segundo**
    con `plugins.json`/`repo.json` apuntando a ese commit
    (`tools/pin-build.mjs`). Las URL quedan **inmutables**:
    `raw.githubusercontent.com/…/<sha-de-40>/<Plugin>.cs3`.
-5. Al final se **comprueba por HTTP** que cada URL pública devuelve
+6. Al final se **comprueba por HTTP** que cada URL pública devuelve
    exactamente el SHA-256 y el tamaño del manifiesto.
 
 Motivo de las URL inmutables: si el manifiesto se cachea y los `.cs3` no (o al

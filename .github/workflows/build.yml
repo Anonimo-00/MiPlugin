@@ -18,12 +18,33 @@ jobs:
   validate:
     name: validate
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout del codigo
         uses: actions/checkout@v4
         with:
           path: "src"
           fetch-depth: 2
+
+      - name: Checkout de builds
+        uses: actions/checkout@v4
+        with:
+          ref: "builds"
+          path: "builds"
+          fetch-depth: 1
+
+      - name: Calcular la version
+        id: version
+        run: |
+          set -euo pipefail
+          # La version publicada no puede retroceder. Si esta ejecucion tiene un
+          # numero menor que el de la version ya publicada (por ejemplo porque
+          # la anterior se publico a mano), se publica el siguiente.
+          version=$(node "$GITHUB_WORKSPACE/src/tools/next-version.mjs" \
+            "$GITHUB_WORKSPACE/builds/plugins.json" "${{ github.run_number }}")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "::notice::Version a publicar: $version (ejecucion ${{ github.run_number }})"
 
       - name: Configurar Java 17
         uses: actions/setup-java@v4
@@ -99,7 +120,7 @@ jobs:
 
       - name: Compilar y generar el manifiesto
         env:
-          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          PLUGIN_VERSION: ${{ steps.version.outputs.version }}
         working-directory: src
         run: |
           set -euo pipefail
@@ -132,12 +153,12 @@ jobs:
 
       - name: Preparar y validar los bytes publicables
         env:
-          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          PLUGIN_VERSION: ${{ steps.version.outputs.version }}
         working-directory: src
         run: |
           set -euo pipefail
           node tools/prepare-build.mjs build/plugins.json validated-build
-          node tools/validate-build.mjs validated-build "$GITHUB_RUN_NUMBER"
+          node tools/validate-build.mjs validated-build "$PLUGIN_VERSION"
 
       - name: Guardar los artefactos ya validados
         uses: actions/upload-artifact@v4
@@ -154,6 +175,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      # La misma version que se ha compilado y validado en el job anterior.
+      VERSION: ${{ needs.validate.outputs.version }}
     steps:
       - name: Checkout del codigo
         uses: actions/checkout@v4
@@ -193,7 +217,7 @@ jobs:
           git add -A -f -- "*.cs3"
           if ! git diff --cached --quiet; then
             git commit \
-              -m "build(v${GITHUB_RUN_NUMBER}): guardar artefactos inmutables" \
+              -m "build(v${VERSION}): guardar artefactos inmutables" \
               -m "Origen: ${GITHUB_SHA}; compilacion y pruebas completadas."
           fi
           artifact_commit=$(git rev-parse HEAD)
@@ -207,12 +231,12 @@ jobs:
           cp "$GITHUB_WORKSPACE"/validated-build/plugins.json plugins.json
           cp "$GITHUB_WORKSPACE"/validated-build/repo.json repo.json
           node "$GITHUB_WORKSPACE/src/tools/validate-build.mjs" \
-            "$GITHUB_WORKSPACE/builds" "$GITHUB_RUN_NUMBER"
+            "$GITHUB_WORKSPACE/builds" "$VERSION"
           git add plugins.json repo.json
           if ! git diff --cached --quiet; then
             count=$(node -p "require('$GITHUB_WORKSPACE/builds/plugins.json').length")
             git commit \
-              -m "build(v${GITHUB_RUN_NUMBER}): publicar ${count} extensiones verificadas" \
+              -m "build(v${VERSION}): publicar ${count} extensiones verificadas" \
               -m "Origen: ${GITHUB_SHA}; hashes y tamanos validados antes del push."
           fi
           git push origin HEAD:builds

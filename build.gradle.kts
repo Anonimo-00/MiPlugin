@@ -38,10 +38,17 @@ fun Project.cloudstream(configuration: CloudstreamExtension.() -> Unit) = extens
 
 fun Project.android(configuration: BaseExtension.() -> Unit) = extensions.getByName<BaseExtension>("android").configuration()
 
-// Una sola version para todos los modulos. GitHub Actions incrementa este
-// valor en cada ejecucion; en local se usa 1 para no tocar contadores manuales.
+// Una sola version para todos los modulos.
+//
+// PLUGIN_VERSION es el valor que fija el workflow: el numero de la ejecucion
+// o, si ya hay una version mayor publicada, el siguiente. Asi la version nunca
+// retrocede aunque la publicacion anterior se hiciera a mano.
+// GITHUB_RUN_NUMBER es el respaldo cuando se compila en GitHub sin pasar por el
+// workflow; en local se usa 1 para no tocar contadores manuales.
 val automaticPluginVersion =
-    System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+    System.getenv("PLUGIN_VERSION")?.toIntOrNull()
+        ?: System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.coerceAtLeast(1)
+        ?: 1
 
 // Cada modulo usa el mismo test funcional compartido. El verificador Node ya
 // reproduce la logica contra los sitios reales y funciona tanto en Windows
