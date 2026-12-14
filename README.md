@@ -8,7 +8,7 @@ catálogos de streaming en español latino.
 > publica. Está pensado para que otra persona (o otra IA) pueda continuar el
 > trabajo sin tener que reconstruir el contexto.
 >
-> **Última actualización: 13 de diciembre de 2026.**
+> **Última actualización: 14 de diciembre de 2026.**
 
 ---
 
@@ -18,7 +18,7 @@ catálogos de streaming en español latino.
 |---|---|
 | Extensiones | **14** (12 proveedores de contenido + 2 utilidades) |
 | Versión publicada | la rama `builds` va por la **64**; esta entrega publica la **65** |
-| Suite funcional en vivo | **101/101 comprobaciones correctas** + 1 omitida (Cloudflare) |
+| Suite funcional en vivo | **93/93 comprobaciones correctas** en la última ejecución (el total oscila entre 91 y 101 según cuántos mirrors responden) + 2 omitidas (Cloudflare) |
 | Puertos de la suite | `animeonline`, `cinecalidad`, `flixcorn`, `flixlatam`, `gnula`, `gnulaone`, `latanime`, `pelisplushd`, `serieslan`, `sololatino`, `verpeliculasultra` (11 de 14) |
 | Flujo de publicación | gate local → PR → check `validate` obligatorio → protección de rama → merge → rama `builds` |
 | Manifiesto | `https://raw.githubusercontent.com/Anonimo-00/MiPlugin/builds/plugins.json` |
@@ -53,8 +53,8 @@ Las 14 extensiones:
 
 ## 2. Estado actual por proveedor
 
-Estado **a 13/12/2026**, con la última ejecución de `node tools/verify.mjs`
-(101/101 correctas, 1 omitida).
+Estado **a 14/12/2026**, con la última ejecución de `node tools/verify.mjs`
+(93/93 correctas, 2 omitidas).
 
 | Proveedor | Catálogo | Búsqueda | Ficha | Reproducción verificada | Cómo llega el vídeo |
 |---|---|---|---|---|---|
@@ -194,6 +194,14 @@ Se usa como reserva en AnimeOnline, Latanime, VerGnula y VerPeliculasUltra, y
 de forma directa en FlixLatam (donde el reproductor de embed69 es siempre de
 esa familia).
 
+El reproductor de FlixLatam resuelve con **`links.hls4 || links.hls3 ||
+links.hls2`**, así que `hls4` —que sirve el propio mirror— va primero y el CDN
+externo (`*.acek-cdn.com`, que se cae a menudo) después. Cada mirror se
+resuelve **aislado**: si uno falla, se sigue con los demás, y si el JavaScript
+no se puede leer se entrega **el enlace original** para que lo resuelvan los
+extractores de CloudStream. Solo se ofrecen las playlists `.m3u8`: el mismo
+JavaScript publica ficheros `.txt` y `.mp4` que no reproducen.
+
 ### Vidara — `vidara.to` / `vidaraa.cc`
 
 - La página publica un espejo en la variable `MIRROR`; la API se llama en ese
@@ -317,6 +325,37 @@ Detalles de red que evitan falsos negativos:
 - El tiempo de espera total de una comprobación es de 10 minutos
   (`ProviderTest.kt`).
 
+### Red bloqueada: `SKIP` no es `FAIL`
+
+El runner de GitHub Actions y algunas redes domésticas **no llegan** a ciertos
+sitios: Cloudflare responde con el reto gestionado o con *"you have been
+blocked"*, algunos CDN cortan la conexión y otros no contestan nunca. Eso no
+significa que el proveedor esté roto: significa que **desde aquí no se puede
+comprobar**.
+
+El verificador distingue los dos casos:
+
+| Situación | Resultado |
+|---|---|
+| El sitio entrega el catálogo con contenido | se comprueba todo |
+| El catálogo viene bloqueado (403/429/503, reto de Cloudflare, cuerpo vacío, conexión rechazada, timeout) | **SKIP** del proveedor con el motivo: *«el sitio no es accesible desde esta red»* |
+| El catálogo llega normal pero **sin tarjetas** | **FAIL**: eso sí es un fallo del sitio o del selector |
+
+Reglas para que el gate siga valiendo:
+
+- Cada proveedor se omite **por separado**: un sitio caído no oculta a los
+  demás.
+- Si en la suite completa se omiten **más de un tercio** de los proveedores, el
+  verificador **falla**: una red que no llega a casi nada no puede validar una
+  publicación.
+- En CI, cada omisión sale como `::warning::` en el log.
+- El log de un test fallido imprime **toda la salida del verificador**, para
+  que se vea qué comprobación falló y no solo el código de salida.
+
+> El runner de GitHub **no puede** comprobar `flixcorn.net`: Cloudflare le
+> bloquea la IP. Desde la red de trabajo sí se comprueba (24 tarjetas, HLS
+> 1920×1080). El CI lo marca como omitido, no como roto.
+
 ### `ProviderTest.kt`
 
 Cada módulo ejecuta el mismo test JVM: lanza `node tools/verify.mjs <puerto>`
@@ -394,6 +433,7 @@ instalación de todas las extensiones a la vez.
 | 6 | API de **vidara** devuelve 429 | Resuelto | Reintentos con espera creciente + caché de playlists. |
 | 7 | Verificación **en dispositivo** | Pendiente | En esta iteración no se ha usado emulador ni ADB (decisión del propietario). La hace quien instala la extensión. |
 | 8 | **HLS directo** en hosters que solo dan MP4 | Documentado | Se acepta medio directo con `Range`; no se puede exigir HLS ahí. |
+| 9 | Cloudflare bloquea la IP del **runner de GitHub** (`flixcorn.net` entre otros) | Workaround | El verificador omite el proveedor con el motivo; si se omite más de un tercio de los proveedores, la suite falla. |
 
 ---
 

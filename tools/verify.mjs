@@ -137,6 +137,120 @@ const isCloudflareChallenge = (res) =>
     ));
 
 /**
+ * Excepcion de red: el sitio no contesta desde esta maquina.
+ *
+ * Los runners de GitHub Actions y algunas redes domesticas son bloqueados
+ * por Cloudflare o no llegan al sitio. En ese caso el proveedor no esta
+ * roto: no hay forma de comprobarlo desde aqui, asi que se omite indicando
+ * el motivo en vez de darlo por bueno o por malo.
+ */
+class NetworkBlocked extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "NetworkBlocked";
+  }
+}
+
+/** Codigos de error de Node/undici que son fallos de red, no del sitio. */
+const NETWORK_ERROR_CODES = new Set([
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "EPIPE",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "EAI_FAIL",
+  "ECONNABORTED",
+  "UND_ERR_SOCKET",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "CERT_HAS_EXPIRED",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+]);
+
+/** true si el error viene de la red y no del codigo del verificador. */
+const isNetworkError = (error) => {
+  // Un timeout de AbortSignal es siempre un problema de la red: el sitio
+  // acepto la conexion pero no contesto.
+  if (error?.name === "TimeoutError" || error?.name === "AbortError") return true;
+  const code = String(error?.cause?.code || error?.code || "");
+  if (code && (NETWORK_ERROR_CODES.has(code) || code === "ABORT_ERR")) return true;
+  const message = String(error?.message || error || "");
+  return /\b(fetch failed|socket hang up|getaddrinfo|network timeout|timed out|timeout|aborted|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|UND_ERR_[A-Z_]+)\b/i.test(
+    message,
+  );
+};
+
+/**
+ * true si la respuesta no es el catalogo del sitio sino un bloqueo.
+ *
+ * Cloudflare responde con el reto gestionado, con "Attention Required", con
+ * "you have been blocked" o con un cuerpo vacio, y algunos CDN cortan la
+ * conexion a mitad. Todo eso depende de la red desde la que se consulta, no
+ * del proveedor.
+ */
+const looksBlockedPage = (res) => {
+  if (!res) return true;
+  if (res.status === 403 || res.status === 429 || res.status === 503) return true;
+  const text = String(res.text || "");
+  if (!text.trim()) return true;
+  if (res.headers?.get?.("cf-mitigated")) return true;
+  return /Just a moment|Attention Required|Sorry, you have been blocked|Access denied|Error 1010|Error 1020|Enable JavaScript and cookies|Checking your browser|Verify you are human|challenge-platform|cf-chl|cf_chl_|__cf_bm/i.test(
+    text.slice(0, 8000),
+  );
+};
+
+/**
+ * Comprueba el catalogo de un sitio.
+ *
+ * Si el sitio no lo entrega (bloqueo, reto o caida) se aborta el proveedor:
+ * el sitio no esta roto, esta inaccesible desde esta red. Si la pagina es
+ * normal pero no hay tarjetas, es un fallo real y se marca como tal.
+ */
+function requireCatalog(count, okMessage, failMessage, res, options = {}) {
+  if (count > 0) {
+    ok(okMessage);
+    return;
+  }
+  if (looksBlockedPage(res)) {
+    throw new NetworkBlocked(
+      `${failMessage}: el sitio no entrega el catalogo desde esta red (HTTP ${res?.status ?? 0}, ${String(res?.text || "").length} bytes)`,
+    );
+  }
+  const body = String(res?.text || "");
+  // Una pagina de catalogo siempre enlaza a las fichas. Si no hay ni un solo
+  // enlace, el sitio no ha entregado su contenido (caida, mantenimiento o
+  // bloqueo): desde aqui no se puede comprobar.
+  if (!options.json && !/<a\s[^>]*href=/i.test(body)) {
+    throw new NetworkBlocked(
+      `${failMessage}: el sitio no ha entregado el catalogo desde esta red (${body.length} bytes, sin enlaces)`,
+    );
+  }
+  fail(failMessage);
+}
+
+/** Parsea el JSON de una API separando un bloqueo de un fallo real. */
+function parseJson(res, label) {
+  try {
+    return JSON.parse(res.text);
+  } catch {
+    if (looksBlockedPage(res)) {
+      throw new NetworkBlocked(
+        `${label}: la API no responde desde esta red (HTTP ${res.status}, ${res.text.length} bytes)`,
+      );
+    }
+    fail(`${label}: la API no devolvio JSON (HTTP ${res.status})`);
+    return null;
+  }
+}
+
+
+/**
  * Pide una url esperando a que Cloudflare levante el reto.
  *
  * El reto suele ser transitorio (limite de peticiones o rotacion del sitio):
@@ -781,6 +895,11 @@ async function resolveHexload(url) {
 async function checkSearch(name, term, url1, url2, titleOf, expectRelevant = true) {
   const r1 = await get(url1);
   const list = titleOf(r1.text);
+  if (list.length === 0 && looksBlockedPage(r1)) {
+    throw new NetworkBlocked(
+      `${name}: el buscador no responde desde esta red (HTTP ${r1.status}, ${r1.text.length} bytes)`,
+    );
+  }
   const relevant = list.filter((t) => norm(t).includes(norm(term))).length;
   let paged = "sin paginacion";
   if (url2) {
@@ -808,12 +927,14 @@ async function verifySoloLatino() {
   const EMBED = "https://embed69.org/f/tt39453578";
 
   const cat = await get(`${BASE}/peliculas`);
-  const blocked = cat.status === 403 ||
-    /Attention Required! \| Cloudflare|Sorry, you have been blocked|Access denied/.test(cat.text);
+  // El bloqueo depende de la red desde la que se consulta: si el sitio no
+  // entrega el catalogo se omite la parte web, pero el servidor EMBED69 se
+  // sigue comprobando.
+  const blocked = looksBlockedPage(cat);
 
   if (!blocked) {
     const cards = (cat.text.match(/class="card"/g) || []).length;
-    cards ? ok(`catalogo: ${cards} tarjetas`) : fail("catalogo: sin tarjetas");
+    requireCatalog(cards, `catalogo: ${cards} tarjetas`, "catalogo: sin tarjetas", cat);
 
     await checkSearch(
       "busqueda",
@@ -931,7 +1052,8 @@ async function verifyFlixLatam() {
   console.log("\n== FlixLatam (flixlatam.com) ==");
   const BASE = "https://flixlatam.com";
   const cat = await get(`${BASE}/peliculas`);
-  ok(`catalogo: ${(cat.text.match(/<article/g) || []).length} tarjetas`);
+  const catCards = (cat.text.match(/<article/g) || []).length;
+  requireCatalog(catCards, `catalogo: ${catCards} tarjetas`, "catalogo: sin tarjetas", cat);
 
   await checkSearch(
     "busqueda",
@@ -1000,7 +1122,7 @@ async function verifyPelisPlusHD() {
   const BASE = "https://pelisplushd1.ws";
   const cat = await get(`${BASE}/peliculas`);
   const cards = (cat.text.match(/class="movie-item"/g) || []).length;
-  cards ? ok(`catalogo: ${cards} tarjetas`) : fail("catalogo: sin tarjetas");
+  requireCatalog(cards, `catalogo: ${cards} tarjetas`, "catalogo: sin tarjetas", cat);
 
   await checkSearch(
     "busqueda",
@@ -1074,8 +1196,16 @@ async function unwrapVideoApp(url) {
 async function verifyFastApi(name, site, api, imageBase) {
   console.log(`\n== ${name} (${site}) ==`);
   const list = await get(`${api}/listing/movies?page=1&orderBy=date&order=desc&postType=movies&postsPerPage=24`);
-  const lj = JSON.parse(list.text);
-  ok(`catalogo: ${lj.data?.posts?.length || 0} entradas (total ${lj.data?.pagination?.total})`);
+  const lj = parseJson(list, "catalogo");
+  if (!lj) return;
+  const catPosts = lj.data?.posts?.length || 0;
+  requireCatalog(
+    catPosts,
+    `catalogo: ${catPosts} entradas (total ${lj.data?.pagination?.total})`,
+    "catalogo: sin entradas",
+    list,
+    { json: true },
+  );
 
   await checkSearch(
     "busqueda",
@@ -1190,7 +1320,12 @@ async function verifyAnimeOnline() {
     );
   } else {
     const dooCards = (dooHome.text.match(/<article[^>]*class=["'][^"']*\b(?:item|w_item_a)\b[^"']*["']/gi) || []).length;
-    dooCards ? ok(`doo catalogo: ${dooCards} tarjetas`) : fail("doo catalogo: sin tarjetas");
+    requireCatalog(
+      dooCards,
+      `doo catalogo: ${dooCards} tarjetas`,
+      "doo catalogo: sin tarjetas",
+      dooHome,
+    );
 
     const dooSearch = await getAvoidingChallenge(
       `${DOO}/wp-json/wp/v2/tvshows?search=boku%20no%20kokoro&per_page=20`,
@@ -1297,7 +1432,12 @@ async function verifyAnimeOnline() {
   // ---------- plantilla film (9anime.qpon) ----------
   const filmHome = await get(`${FILM}/anime/`);
   const filmCards = (filmHome.text.match(/class="flw-item/g) || []).length;
-  filmCards ? ok(`film catalogo: ${filmCards} tarjetas`) : fail("film catalogo: sin tarjetas");
+  requireCatalog(
+    filmCards,
+    `film catalogo: ${filmCards} tarjetas`,
+    "film catalogo: sin tarjetas",
+    filmHome,
+  );
 
   await checkSearch(
     "film busqueda",
@@ -1361,7 +1501,8 @@ async function verifyVerGnula() {
   console.log("\n== Gnula .one (ver.gnula.one) ==");
   const BASE = "https://ver.gnula.one";
   const cat = await get(`${BASE}/peliculas/`);
-  ok(`catalogo: ${(cat.text.match(/gn-card gn-card--grid/g) || []).length} tarjetas`);
+  const catCards = (cat.text.match(/gn-card gn-card--grid/g) || []).length;
+  requireCatalog(catCards, `catalogo: ${catCards} tarjetas`, "catalogo: sin tarjetas", cat);
 
   await checkSearch(
     "busqueda (endpoint de sugerencias)",
@@ -1403,7 +1544,8 @@ async function verifyVerPeliculasUltra() {
   console.log("\n== VerPeliculasUltra (verpeliculasultra.com) ==");
   const BASE = "https://verpeliculasultra.com";
   const cat = await get(`${BASE}/lastnews/`);
-  ok(`catalogo: ${(cat.text.match(/class="shortf"/g) || []).length} tarjetas`);
+  const catCards = (cat.text.match(/class="shortf"/g) || []).length;
+  requireCatalog(catCards, `catalogo: ${catCards} tarjetas`, "catalogo: sin tarjetas", cat);
 
   await checkSearch(
     "busqueda",
@@ -1461,7 +1603,8 @@ async function verifyFlixCorn() {
   console.log("\n== FlixCorn (flixcorn.net) ==");
   const BASE = "https://www.flixcorn.net";
   const cat = await get(`${BASE}/tendencias`);
-  ok(`catalogo: ${(cat.text.match(/media-card/g) || []).length} tarjetas`);
+  const catCards = (cat.text.match(/media-card/g) || []).length;
+  requireCatalog(catCards, `catalogo: ${catCards} tarjetas`, "catalogo: sin tarjetas", cat);
 
   await checkSearch(
     "busqueda",
@@ -1532,7 +1675,8 @@ async function verifyLatanime() {
   console.log("\n== Latanime (latanime.org) ==");
   const BASE = "https://latanime.org";
   const cat = await get(`${BASE}/animes`);
-  ok(`catalogo: ${(cat.text.match(/div class="series"/g) || []).length} tarjetas`);
+  const catCards = (cat.text.match(/div class="series"/g) || []).length;
+  requireCatalog(catCards, `catalogo: ${catCards} tarjetas`, "catalogo: sin tarjetas", cat);
 
   await checkSearch(
     "busqueda",
@@ -1583,8 +1727,16 @@ async function verifySeriesLan() {
   console.log("\n== SeriesLan (serieslan.live) ==");
   const B = "https://serieslan.live/api/rest/v1";
   const list = await get(`${B}/listing?kind=serie&order=recent&page=1&limit=24`);
-  const lj = JSON.parse(list.text);
-  ok(`catalogo: ${lj.items?.length || 0} series (total ${lj.pagination?.total})`);
+  const lj = parseJson(list, "catalogo");
+  if (!lj) return;
+  const catItems = lj.items?.length || 0;
+  requireCatalog(
+    catItems,
+    `catalogo: ${catItems} series (total ${lj.pagination?.total})`,
+    "catalogo: sin series",
+    list,
+    { json: true },
+  );
 
   await checkSearch(
     "busqueda",
@@ -1865,13 +2017,36 @@ const ALL = {
 
 const args = process.argv.slice(2);
 const selected = args.length ? args : Object.keys(ALL);
+let skippedProviders = 0;
 for (const name of selected) {
   const fn = ALL[name];
   if (!fn) { console.log(`proveedor desconocido: ${name}`); continue; }
-  try { await fn(); } catch (e) { fail(`${name}: excepcion ${e.message}`); }
+  try {
+    await fn();
+  } catch (e) {
+    if (e instanceof NetworkBlocked || isNetworkError(e)) {
+      // El sitio no es accesible desde esta red: no esta roto, pero aqui no
+      // se puede comprobar. Se omite con el motivo claro.
+      skippedProviders++;
+      skip(`${name}: ${e.message}`);
+      info("       el sitio no es accesible desde esta red; no se puede comprobar aqui");
+      if (process.env.CI) console.log(`::warning::${name}: ${e.message}`);
+    } else {
+      fail(`${name}: excepcion ${e.message}`);
+    }
+  }
 }
 
 console.log(`\n${checks - failures}/${checks} comprobaciones correctas`);
 if (skipped) console.log(`${skipped} comprobaciones omitidas (Cloudflare o red bloqueada)`);
+if (skippedProviders) {
+  console.log(`${skippedProviders} proveedores sin comprobar (sitio inaccesible desde esta red)`);
+}
+// Si casi todo se omite, la red del runner no es fiable: eso si es un fallo
+// del entorno de pruebas y no puede validar la publicacion.
+const maxSkipped = selected.length > 2 ? Math.max(2, Math.floor(selected.length / 3)) : selected.length;
+if (skippedProviders > maxSkipped) {
+  fail(`red: ${skippedProviders} proveedores no se han podido comprobar desde esta red`);
+}
 if (failures) console.log(`${failures} FALLOS`);
 process.exitCode = failures ? 1 : 0;
