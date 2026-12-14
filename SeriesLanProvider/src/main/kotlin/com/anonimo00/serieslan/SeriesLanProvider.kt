@@ -289,8 +289,11 @@ class SeriesLanProvider : MainAPI() {
         linkCallback.invoke(
             newExtractorLink("Server", "Server", media.m3u8, ExtractorLinkType.M3U8) {
                 this.referer = "https://vimeos.net/"
-                media.playbackCredential?.let { credential ->
-                    this.headers = mapOf("X-XVS-Playback" to credential)
+                this.headers = buildMap {
+                    put("User-Agent", Vimeos.DESKTOP_USER_AGENT)
+                    media.playbackCredential?.let { credential ->
+                        put("X-XVS-Playback", credential)
+                    }
                 }
             }
         )

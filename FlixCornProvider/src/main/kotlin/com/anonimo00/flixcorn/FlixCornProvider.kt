@@ -24,6 +24,7 @@ import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.nicehttp.JsonAsString
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
 
@@ -272,26 +273,39 @@ class FlixCornProvider : MainAPI() {
         }.filter { it.startsWith("http") }.distinct()
 
         for (apiOrigin in apiOrigins) {
-            try {
-                val response = app.post(
-                    "$apiOrigin/api/stream",
-                    headers = mapOf(
-                        "Content-Type" to "application/json",
-                        "Referer" to embedUrl,
-                        "Origin" to apiOrigin,
-                    ),
-                    data = null,
-                    json = JsonAsString(body),
-                )
-                val json = runCatching { org.json.JSONObject(response.text) }.getOrNull()
-                    ?: continue
-                val streaming = json.optString("streaming_url").takeIf { it.isNotBlank() }
-                if (streaming != null) return streaming
-                Log.w(name, "La api de vidara ($apiOrigin) no devolvio streaming_url")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(name, "No se pudo pedir la api de vidara ($apiOrigin): ${e.message}")
+            // La api limita las peticiones y responde 429 cuando hay demasiado
+            // trafico: se espera y se reintenta antes de probar otro espejo.
+            for (attempt in 1..3) {
+                try {
+                    val response = app.post(
+                        "$apiOrigin/api/stream",
+                        headers = mapOf(
+                            "Content-Type" to "application/json",
+                            "Referer" to embedUrl,
+                            "Origin" to apiOrigin,
+                        ),
+                        data = null,
+                        json = JsonAsString(body),
+                    )
+                    if (response.code == 429 && attempt < 3) {
+                        Log.w(name, "La api de vidara ($apiOrigin) limita las peticiones; se reintenta")
+                        delay(3000L * attempt)
+                        continue
+                    }
+                    val json = runCatching { org.json.JSONObject(response.text) }.getOrNull()
+                    val streaming = json?.optString("streaming_url")?.takeIf { it.isNotBlank() }
+                    if (streaming != null) return streaming
+                    Log.w(
+                        name,
+                        "La api de vidara ($apiOrigin) no devolvio streaming_url (HTTP ${response.code})",
+                    )
+                    break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(name, "No se pudo pedir la api de vidara ($apiOrigin): ${e.message}")
+                    break
+                }
             }
         }
         Log.w(name, "No se pudo resolver el servidor de vidara: $embedUrl")

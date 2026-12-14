@@ -75,7 +75,27 @@ jobs:
 
       - name: Verificar la suite funcional completa
         working-directory: src
-        run: node tools/verify.mjs
+        run: |
+          set -euo pipefail
+          # La suite consulta CDNs reales: un fallo puntual de red no debe
+          # bloquear la publicacion, pero un fallo real sigue bloqueando el
+          # workflow tras varios intentos.
+          verified=0
+          for attempt in 1 2 3; do
+            if node tools/verify.mjs; then
+              verified=1
+              break
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              delay=$((attempt * 60))
+              echo "::warning::La suite funcional fallo en el intento $attempt; se reintenta en ${delay} s"
+              sleep "$delay"
+            fi
+          done
+          if [ "$verified" != "1" ]; then
+            echo "::error::La suite funcional completa no supero los tres intentos"
+            exit 1
+          fi
 
       - name: Compilar y generar el manifiesto
         env:

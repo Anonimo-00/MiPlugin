@@ -266,14 +266,16 @@ internal object SoloLatinoWeb {
     )
 
     /**
-     * Client Hints que envia Brave en este movil.
+     * Client Hints de Chrome en Android.
      *
-     * El WebView comparte motor con Brave, pero su User-Agent no lleva la
-     * marca `Brave` en `Sec-CH-UA`. SoloLatino comprueba esa cabecera y
-     * responde "App no autorizada" aunque el User-Agent sea correcto.
+     * El sitio comprueba que el User-Agent y los Client Hints pertenezcan al
+     * mismo navegador oficial. Antes se declaraba Brave en estas cabeceras
+     * mientras el motor era Chromium: esa combinacion se rechazaba con
+     * "App no autorizada". Ahora se declara Chrome, que es el navegador
+     * instalado y verificado en el dispositivo.
      */
-    private val BRAVE_CLIENT_HINTS = mapOf(
-        "Sec-CH-UA" to "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Brave\";v=\"158\"",
+    private val CHROME_CLIENT_HINTS = mapOf(
+        "Sec-CH-UA" to "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\"",
         "Sec-CH-UA-Mobile" to "?1",
         "Sec-CH-UA-Platform" to "\"Android\"",
     )
@@ -286,16 +288,13 @@ internal object SoloLatinoWeb {
     /**
      * User-agents que se prueban, en orden.
      *
-     * El primero es **exactamente** el que usa Brave en Android: el sitio
-     * acepta las peticiones de Brave y rechaza las del WebView, y lo que el
-     * servidor ve de diferente es el user-agent (el de Brave esta
-     * "congelado": no lleva "; wv", ni el modelo del telefono, ni la version
-     * real de Android).
+     * El primero es el de Chrome oficial en Android, sin las marcas que
+     * delatan un WebView (`; wv` y `Version/4.0`). SoloLatino exige que el
+     * User-Agent y los Client Hints coincidan con Chrome; declarar otro
+     * navegador (por ejemplo Brave) provoca la pagina "App no autorizada".
      *
-     * El del WebView ("; wv") lo rechaza el sitio con "Navegador no
-     * compatible", y uno de escritorio en un Android esTodavia mas
-     * sospechoso. Los otros dos son la reserva por si el primero deja de
-     * servir.
+     * Los siguientes son la reserva por si el sitio deja de aceptar el
+     * primero.
      */
     private val USER_AGENTS = listOf(
         "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 " +
@@ -647,10 +646,10 @@ internal object SoloLatinoWeb {
         }.getOrNull().orEmpty()
         withContext(Dispatchers.Main) {
             // `loadUrl` solo permite anadir cabeceras en la primera peticion
-            // de una navegacion. Se incluyen las Client Hints de Brave para
-            // que el sitio reconozca el navegador real y no lo rechace con
+            // de una navegacion. Se incluyen los Client Hints de Chrome para
+            // que coincidan con el user-agent y el sitio no responda con
             // "App no autorizada".
-            val navigationHeaders = headers + BRAVE_CLIENT_HINTS
+            val navigationHeaders = headers + CHROME_CLIENT_HINTS
             web.loadUrl(url, navigationHeaders)
         }
         val target = url.substringBefore("#")
