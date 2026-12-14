@@ -49,6 +49,13 @@ class ProviderTest {
             }
 
             val output = outputFile.readText()
+            if (process.exitValue() != 0) {
+                // La salida del verificador se imprime en el log del CI: sin
+                // esto un fallo en GitHub Actions no dice que fallo.
+                println("===== salida del verificador de '$verifier' =====")
+                println(output)
+                println("===== fin de la salida del verificador =====")
+            }
             assertEquals(
                 "La prueba funcional de '$verifier' fallo:\n$output",
                 0,

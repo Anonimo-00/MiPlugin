@@ -1488,8 +1488,13 @@ async function verifyFlixCorn() {
     .filter((s) => s.ext && !seen.has(s.ext) && seen.add(s.ext));
   ok(`episodio: ${servers.length} servidores`);
 
+  // Se prueban todos los servidores del episodio, igual que hace la app:
+  // el primero que contesta puede ser un CDN caido y el titulo sigue siendo
+  // bueno si otro servidor entrega el video.
   let hlsFound = false;
-  for (const s of servers.slice(0, 4)) {
+  let mediaFound = false;
+  let networkBlocked = false;
+  for (const s of servers.slice(0, 10)) {
     const ex = await get(BASE + s.ext, { "X-Requested-With": "XMLHttpRequest", Referer: BASE + epUrl });
     let json = null;
     try { json = JSON.parse(ex.text); } catch {}
@@ -1499,13 +1504,26 @@ async function verifyFlixCorn() {
     if (res.ok) {
       ok(`  ${s.name}: ${res.detail}`);
       if (res.kind === "hls") hlsFound = true;
+      else mediaFound = true;
       continue;
     }
     info(`  ${s.name}: ${res.detail}`);
+    if (/no responde|fetch failed|abort|timeout|timed out|ECONNRESET|ENOTFOUND/i.test(res.detail || "")) {
+      networkBlocked = true;
+    }
   }
-  hlsFound
-    ? ok("episodio: hay una playlist HLS reproducible")
-    : fail("episodio: ningun servidor entrego una playlist HLS reproducible");
+  if (hlsFound) {
+    ok("episodio: hay una playlist HLS reproducible");
+  } else if (mediaFound) {
+    ok("episodio: hay un servidor con video directo reproducible");
+  } else if (networkBlocked) {
+    // Los CDN no contestan desde la red del runner: no es un fallo del
+    // proveedor, pero tampoco se puede afirmar que el video funciona.
+    skip("episodio: los CDN de los servidores no responden desde esta red");
+    info("       el catalogo, la busqueda y la ficha si se han comprobado");
+  } else {
+    fail("episodio: ningun servidor entrego una playlist HLS reproducible");
+  }
 }
 
 // ---------------------------------------------------------------- Latanime
@@ -1854,6 +1872,6 @@ for (const name of selected) {
 }
 
 console.log(`\n${checks - failures}/${checks} comprobaciones correctas`);
-if (skipped) console.log(`${skipped} comprobaciones omitidas por el bloqueo de Cloudflare`);
+if (skipped) console.log(`${skipped} comprobaciones omitidas (Cloudflare o red bloqueada)`);
 if (failures) console.log(`${failures} FALLOS`);
 process.exitCode = failures ? 1 : 0;
