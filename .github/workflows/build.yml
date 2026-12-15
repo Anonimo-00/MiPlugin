@@ -154,11 +154,12 @@ jobs:
       - name: Preparar y validar los bytes publicables
         env:
           PLUGIN_VERSION: ${{ steps.version.outputs.version }}
-        working-directory: src
         run: |
           set -euo pipefail
-          node tools/prepare-build.mjs build/plugins.json validated-build
-          node tools/validate-build.mjs validated-build "$PLUGIN_VERSION"
+          # El directorio se genera en la raiz del workspace: es donde lo
+          # buscan la subida de artefactos y el job que publica.
+          node src/tools/prepare-build.mjs src/build/plugins.json validated-build
+          node src/tools/validate-build.mjs validated-build "$PLUGIN_VERSION"
 
       - name: Guardar los artefactos ya validados
         uses: actions/upload-artifact@v4
