@@ -17,7 +17,7 @@ catálogos de streaming en español latino.
 | Dato | Valor |
 |---|---|
 | Extensiones | **14** (12 proveedores de contenido + 2 utilidades) |
-| Versión publicada | la rama `builds` va por la **64**; esta entrega publica una versión **superior** (la número de ejecución del workflow, que nunca retrocede) |
+| Versión publicada | la rama `builds` va por la **68** (esta entrega) |
 | Suite funcional en vivo | **93/93 comprobaciones correctas** en la última ejecución (el total oscila entre 91 y 101 según cuántos mirrors responden) + 2 omitidas (Cloudflare) |
 | Puertos de la suite | `animeonline`, `cinecalidad`, `flixcorn`, `flixlatam`, `gnula`, `gnulaone`, `latanime`, `pelisplushd`, `serieslan`, `sololatino`, `verpeliculasultra` (11 de 14) |
 | Flujo de publicación | gate local → PR → check `validate` obligatorio → protección de rama → merge → rama `builds` |
@@ -199,8 +199,27 @@ links.hls2`**, así que `hls4` —que sirve el propio mirror— va primero y el 
 externo (`*.acek-cdn.com`, que se cae a menudo) después. Cada mirror se
 resuelve **aislado**: si uno falla, se sigue con los demás, y si el JavaScript
 no se puede leer se entrega **el enlace original** para que lo resuelvan los
-extractores de CloudStream. Solo se ofrecen las playlists `.m3u8`: el mismo
-JavaScript publica ficheros `.txt` y `.mp4` que no reproducen.
+extractores de CloudStream.
+
+> **Punto ciego corregido (v68).** El verificador de Node usa su propio
+> desempaquetador, así que **no cubre el port Kotlin** que corre en la app. En
+> la v67 ese port leía `groupValues[1]` de un regex cuyos grupos no capturan
+> (`(?:`): en el móvil lanzaba `IndexOutOfBoundsException: No group 1` y el
+> proveedor terminaba siempre con *"Enlaces no encontrados"*, mientras la suite
+> daba verde. Por eso el parseo vive ahora en `PackedPlayer.sources()`, una
+> **función pura** que se prueba en la JVM con una página real capturada
+> (`FlixLatamProvider/src/test/resources/morencius-player.html`).
+
+Detalles del formato:
+
+- `hls2` es un `.m3u8` normal (CDN externo, con token de ~36 h).
+- `hls3`/`hls4` suelen ser un `master.txt`: **es el manifest HLS renombrado**
+  (responde `application/vnd.apple.mpegurl` con `#EXTM3U`). Por eso se acepta
+  como playlist cuando la clave es `hls*`, y las `.m3u8` van primero en la
+  lista (el reproductor las reconoce sin depender del content-type).
+- El JavaScript publica además ficheros `.txt` de informe y `.mp4`: no se
+  ofrecen.
+
 
 ### Vidara — `vidara.to` / `vidaraa.cc`
 
@@ -364,6 +383,25 @@ devuelve código distinto de cero. Mapeo en `build.gradle.kts`
 (`verifierByModule`): 11 de los 14 módulos tienen verificador; HDFull
 (requiere cuenta), DlnaCaster y TimeFix (utilidades) no.
 
+### `PackedPlayerTest.kt` — el port Kotlin, no solo el de Node
+
+El verificador de Node **no ejecuta el código Kotlin que corre en la app**:
+tiene su propio desempaquetador. Por eso, cuando el port Kotlin se rompe, la
+suite puede estar en verde y la app sin enlaces (pasó con la v67).
+
+`FlixLatamProvider/src/test/kotlin/.../PackedPlayerTest.kt` cierra ese hueco:
+prueba `PackedPlayer.sources()` con una página real capturada del reproductor
+de VidHide y comprueba que:
+
+1. el JavaScript empaquetado se desempaqueta y trae las claves del player;
+2. se extrae la playlist `.m3u8` **sin excepciones**;
+3. una página sin packer (el reproductor nuevo, en formato SPA) no lanza nada.
+
+Comprobado en local: reintroduciendo el bug, la prueba 2 falla con
+`IndexOutOfBoundsException`. El CI ejecuta estas pruebas porque
+`tools/changed-modules.mjs` trata cualquier cambio en `shared/` como un cambio
+que puede afectar a todos los proveedores.
+
 ### Red de seguridad del CI
 
 - `validate-pr.yml` (obligatorio en cada PR): tests Gradle de los módulos
@@ -436,7 +474,7 @@ instalación de todas las extensiones a la vez.
 | 4 | CDN de **ok.ru** no contesta desde la red de pruebas | Informativo | Se anota y se pasa al siguiente servidor; no invalida al proveedor. |
 | 5 | Mirrors de **embed69** (`*.acek-cdn.com`) a veces fuera de servicio | Workaround | Fallback al siguiente mirror; en la app se ofrecen todas las fuentes. |
 | 6 | API de **vidara** devuelve 429 | Resuelto | Reintentos con espera creciente + caché de playlists. |
-| 7 | Verificación **en dispositivo** | Pendiente | En esta iteración no se ha usado emulador ni ADB (decisión del propietario). La hace quien instala la extensión. |
+| 7 | Verificación **en dispositivo** | Hecho (v68) | Comprobado con ADB en un **moto g52** con **CloudStream 4.9.1**: así se localizó el bug del port Kotlin (`No group 1`) que la suite de Node no veía. |
 | 8 | **HLS directo** en hosters que solo dan MP4 | Documentado | Se acepta medio directo con `Range`; no se puede exigir HLS ahí. |
 | 9 | Cloudflare bloquea la IP del **runner de GitHub** (`flixcorn.net` entre otros) | Workaround | El verificador omite el proveedor con el motivo; si se omite más de un tercio de los proveedores, la suite falla. |
 
@@ -452,6 +490,8 @@ instalación de todas las extensiones a la vez.
    extensiones y comprobar catálogo, búsqueda, ficha y reproducción de al menos
    un título por proveedor. Revisar `logcat` en busca de `ApiError`,
    `DigestException`, `Mismatched digest` o `No se obtuvo ningun enlace`.
+   *La v68 (el arreglo del port Kotlin) queda por confirmar en el dispositivo:
+   la comprobación con ADB de la v67 fue la que destapó el fallo.*
 2. **Cerrar el punto 1 de la tabla de bloqueos**: encontrar la combinación
    UA/Client Hints que hace que SoloLatino deje de responder *"App no
    autorizada"*.
