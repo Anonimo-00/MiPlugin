@@ -209,24 +209,22 @@ internal object SoloLatinoPlayer {
         for (button in buttons) {
             val label = button.text().trim().ifEmpty { "Principal" }
             val resolved = button.attr("data-resolved-url").trim()
-            if (resolved.isNotBlank()) {
-                items.put(
-                    JSONObject()
-                        .put("label", label)
-                        .put("resolved", resolved)
-                        .put("type", button.attr("data-resolved-type").trim()),
-                )
-                continue
-            }
             val token = button.attr("data-player-token").trim()
-            if (token.isBlank()) continue
+
+            // La URL guardada en el HTML puede caducar antes de que se pulse
+            // el boton (es una firma temporal). Por eso siempre se canjea el
+            // token contra la API y la URL guardada solo se usa si la API no
+            // responde. Este es el mismo camino que sigue el sitio.
+            if (token.isBlank() && resolved.isBlank()) continue
             items.put(
                 JSONObject()
                     .put("label", label)
                     .put("token", token)
+                    .put("resolved", resolved)
+                    .put("type", button.attr("data-resolved-type").trim())
                     // El escudo caduca cada minuto, asi que se calcula aqui y
                     // no en el navegador.
-                    .put("shield", SoloLatinoShield.render(token)),
+                    .put("shield", if (token.isBlank()) "" else SoloLatinoShield.render(token)),
             )
         }
         if (items.length() == 0) return emptyList()
@@ -236,15 +234,20 @@ internal object SoloLatinoPlayer {
             const xsrf=(document.cookie.split(';').map(s=>s.trim()).find(s=>s.indexOf('XSRF-TOKEN=')===0)||'').substring(10);
             const out=[];
             for(const it of items){
-              if(it.resolved){out.push({label:it.label,url:it.resolved,type:it.type||''});continue;}
-              try{
-                const r=await fetch('/api/player-url',{method:'POST',credentials:'include',
-                  headers:{'Accept':'application/json, text/plain, */*','Content-Type':'application/json',
-                           'X-Requested-With':'XMLHttpRequest','X-XSRF-TOKEN':xsrf,'X-SL-Render':it.shield},
-                  body:JSON.stringify({t:it.token})});
-                const t=await r.text();let j=null;try{j=JSON.parse(t)}catch(e){}
-                out.push({label:it.label,url:(j&&j.url)||'',type:(j&&j.type)||'',status:r.status});
-              }catch(e){out.push({label:it.label,url:'',type:'',status:0});}
+              let url='',type='',status=0;
+              if(it.token){
+                try{
+                  const r=await fetch('/api/player-url',{method:'POST',credentials:'include',
+                    headers:{'Accept':'application/json, text/plain, */*','Content-Type':'application/json',
+                             'X-Requested-With':'XMLHttpRequest','X-XSRF-TOKEN':xsrf,'X-SL-Render':it.shield},
+                    body:JSON.stringify({t:it.token})});
+                  status=r.status;
+                  const t=await r.text();let j=null;try{j=JSON.parse(t)}catch(e){}
+                  url=(j&&j.url)||'';type=(j&&j.type)||'';
+                }catch(e){status=0;}
+              }
+              if(!url){url=it.resolved||'';type=type||it.type||'';}
+              out.push({label:it.label,url:url,type:type,status:status});
             }
             return JSON.stringify(out);})()
         """.trimIndent()

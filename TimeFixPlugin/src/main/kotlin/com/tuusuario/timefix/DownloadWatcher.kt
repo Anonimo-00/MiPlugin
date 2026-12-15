@@ -57,6 +57,9 @@ class DownloadWatcher(private val context: Context) {
     /** El observador del sistema de archivos (null si no se pudo crear). */
     private var observer: FileObserver? = null
 
+    /** Carpeta vigilada actualmente por [observer]. */
+    private var observedFolder: File? = null
+
     /**
      * Arranca el vigilante.
      *
@@ -105,6 +108,10 @@ class DownloadWatcher(private val context: Context) {
 
     /** Crea el [FileObserver] que avisa de los cambios en la carpeta. */
     private fun startObserver(folder: File) {
+        if (observedFolder?.absolutePath == folder.absolutePath && observer != null) return
+        observer?.stopWatching()
+        observer = null
+        observedFolder = folder
         runCatching {
             val mask = FileObserver.CREATE or FileObserver.MODIFY or FileObserver.MOVED_TO
             val obs = object : FileObserver(folder.absolutePath, mask) {
@@ -138,19 +145,28 @@ class DownloadWatcher(private val context: Context) {
     }
 
     /** Revisa los archivos pendientes y arregla los que esten rotos. */
-    private suspend fun checkPending(folder: File) {
+    private suspend fun checkPending(initialFolder: File) {
+        // Re-resuelve la carpeta en cada ciclo: el usuario puede cambiar el
+        // directorio de descargas desde la configuracion de CloudStream.
+        var folder = DownloadFolder.resolve() ?: initialFolder
         val now = System.currentTimeMillis()
+        // Si CloudStream cambio la carpeta de destino, mueve tambien el
+        // observador; si no, seguiría vigilando el directorio anterior.
+        if (observedFolder?.absolutePath != folder.absolutePath) {
+            startObserver(folder)
+        }
         // Tambien se revisan los archivos que ya estaban al empezar: el
         // FileObserver solo ve los cambios que ocurran a partir de ahora.
-        if (pending.isEmpty()) {
-            folder.listFiles()?.forEach { file ->
-                if (file.isFile && file.extension.lowercase() in EXTENSIONS) {
-                    pending[file.absolutePath] = PendingFile(
+        folder.listFiles()?.forEach { file ->
+            if (file.isFile && file.extension.lowercase() in EXTENSIONS) {
+                pending.putIfAbsent(
+                    file.absolutePath,
+                    PendingFile(
                         file = file,
                         lastSize = file.length(),
                         lastChangeAt = now,
-                    )
-                }
+                    ),
+                )
             }
         }
 

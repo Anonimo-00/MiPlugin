@@ -29,14 +29,26 @@ object DownloadFolder {
         runCatching {
             val external = Environment.getExternalStorageDirectory()
             if (external != null) {
-                out += File(external, CLOUDSTREAM)
-                out += File(external, "Downloads/$CLOUDSTREAM")
+                // Solo se vigilan carpetas que pertenecen a CloudStream. No se
+                // anaden `Download`, `Downloads` o `Movies` genericos: el
+                // plugin podria remuxear y sustituir peliculas ajenas.
                 out += File(external, "Download/$CLOUDSTREAM")
+                out += File(external, "Downloads/$CLOUDSTREAM")
+                out += File(external, "Movies/$CLOUDSTREAM")
+                out += File(external, CLOUDSTREAM)
             }
         }
         // Carpeta especifica de la app, por si el usuario la eligio ahi.
         runCatching {
-            out += File(contextFilesDir, CLOUDSTREAM)
+            contextFilesDir?.let { out += File(it, CLOUDSTREAM) }
+            contextFilesDir?.let { out += it }
+        }
+        // Rutas alternativas de almacenamiento, siempre con la subcarpeta de
+        // CloudStream para no tocar descargas ajenas.
+        runCatching {
+            out += File("/sdcard/Download/$CLOUDSTREAM")
+            out += File("/sdcard/Downloads/$CLOUDSTREAM")
+            out += File("/sdcard/$CLOUDSTREAM")
         }
         return out.distinctBy { it.absolutePath }
     }
