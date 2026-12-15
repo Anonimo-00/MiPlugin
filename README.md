@@ -17,7 +17,7 @@ catálogos de streaming en español latino.
 | Dato | Valor |
 |---|---|
 | Extensiones | **14** (12 proveedores de contenido + 2 utilidades) |
-| Versión publicada | la rama `builds` va por la **64**; esta entrega publica la **65** |
+| Versión publicada | la rama `builds` va por la **64**; esta entrega publica una versión **superior** (la número de ejecución del workflow, que nunca retrocede) |
 | Suite funcional en vivo | **93/93 comprobaciones correctas** en la última ejecución (el total oscila entre 91 y 101 según cuántos mirrors responden) + 2 omitidas (Cloudflare) |
 | Puertos de la suite | `animeonline`, `cinecalidad`, `flixcorn`, `flixlatam`, `gnula`, `gnulaone`, `latanime`, `pelisplushd`, `serieslan`, `sololatino`, `verpeliculasultra` (11 de 14) |
 | Flujo de publicación | gate local → PR → check `validate` obligatorio → protección de rama → merge → rama `builds` |
@@ -446,7 +446,7 @@ instalación de todas las extensiones a la vez.
 
 ### Pendiente inmediato
 
-1. **Probar la versión 65 en un dispositivo real**: añadir el repositorio
+1. **Probar la última versión publicada en un dispositivo real**: añadir el repositorio
    `https://raw.githubusercontent.com/Anonimo-00/MiPlugin/builds/repo.json` en
    CloudStream → *Ajustes → Extensiones → Añadir repositorio*, instalar las 14
    extensiones y comprobar catálogo, búsqueda, ficha y reproducción de al menos
