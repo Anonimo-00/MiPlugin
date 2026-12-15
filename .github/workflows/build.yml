@@ -154,12 +154,16 @@ jobs:
       - name: Preparar y validar los bytes publicables
         env:
           PLUGIN_VERSION: ${{ steps.version.outputs.version }}
+          # prepare-build.mjs busca los .cs3 y repo.json en el directorio de
+          # trabajo, asi que se ejecuta desde src; la salida se deja en la
+          # raiz del workspace, que es donde la buscan la subida de
+          # artefactos y el job que publica.
+          OUTPUT_DIR: ${{ github.workspace }}/validated-build
+        working-directory: src
         run: |
           set -euo pipefail
-          # El directorio se genera en la raiz del workspace: es donde lo
-          # buscan la subida de artefactos y el job que publica.
-          node src/tools/prepare-build.mjs src/build/plugins.json validated-build
-          node src/tools/validate-build.mjs validated-build "$PLUGIN_VERSION"
+          node tools/prepare-build.mjs build/plugins.json "$OUTPUT_DIR"
+          node tools/validate-build.mjs "$OUTPUT_DIR" "$PLUGIN_VERSION"
 
       - name: Guardar los artefactos ya validados
         uses: actions/upload-artifact@v4
