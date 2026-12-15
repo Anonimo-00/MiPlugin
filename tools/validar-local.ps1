@@ -19,6 +19,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "tools/validate-build.mjs no es valido." }
     & node --check tools/pin-build.mjs
     if ($LASTEXITCODE -ne 0) { throw "tools/pin-build.mjs no es valido." }
+    & node --check tools/next-version.mjs
+    if ($LASTEXITCODE -ne 0) { throw "tools/next-version.mjs no es valido." }
 
     if (-not $SkipLive) {
         Write-Host "2/6 Verificando todos los proveedores en vivo..." -ForegroundColor Cyan
@@ -31,9 +33,11 @@ try {
     }
 
     Write-Host "3/6 Compilando todas las extensiones..." -ForegroundColor Cyan
-    $previousRunNumber = $env:GITHUB_RUN_NUMBER
+    # PLUGIN_VERSION es la variable que lee Gradle: en local se usa 1 para no
+    # tocar el contador real de versiones.
+    $previousVersion = $env:PLUGIN_VERSION
     try {
-        $env:GITHUB_RUN_NUMBER = "1"
+        $env:PLUGIN_VERSION = "1"
         if ($env:OS -eq "Windows_NT") {
             & .\gradlew.bat clean make makePluginsJson --stacktrace
         } else {
@@ -44,10 +48,10 @@ try {
         }
     }
     finally {
-        if ($null -eq $previousRunNumber) {
-            Remove-Item Env:GITHUB_RUN_NUMBER -ErrorAction SilentlyContinue
+        if ($null -eq $previousVersion) {
+            Remove-Item Env:PLUGIN_VERSION -ErrorAction SilentlyContinue
         } else {
-            $env:GITHUB_RUN_NUMBER = $previousRunNumber
+            $env:PLUGIN_VERSION = $previousVersion
         }
     }
 
