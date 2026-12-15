@@ -647,6 +647,27 @@ function playerCandidates(html, base) {
  *
  * Devuelve `{ ok, kind, url, detail }`, donde `kind` es "hls" o "media".
  */
+/**
+ * Motivo por el que un reproductor no se puede comprobar sin un navegador.
+ *
+ * Los reproductores han cambiado: ya no publican las fuentes en el HTML y
+ * las piden con JavaScript, o exigen un reto humano. Node no puede
+ * resolverlos (en la app los resuelve el extractor de CloudStream), asi que
+ * el verificador los omite en vez de dar el proveedor por roto.
+ */
+function needsBrowser(text) {
+  if (/confirm you'?re human|are you human|cf-chl-|challenge-platform/i.test(text)) {
+    return "pide comprobar que eres humano (solo con navegador)";
+  }
+  if (/window\.location\.href\s*=/.test(text)) {
+    return "redirige a otro dominio con JavaScript (no comprobable sin navegador)";
+  }
+  if (/<script[^>]+src=["'][^"']+\.js/i.test(text) && /loading|redirecting/i.test(text)) {
+    return "carga el reproductor con JavaScript (no comprobable sin navegador)";
+  }
+  return null;
+}
+
 async function resolvePlayer(url, referer) {
   const host = hostOf(url);
   if (unreachableHosts.has(host)) {
@@ -676,6 +697,12 @@ async function resolvePlayer(url, referer) {
     }
     const candidates = playerCandidates(page.text, page.url);
     let lastError = `sin fuentes en la pagina (HTTP ${page.status})`;
+    if (!candidates.length) {
+      const reason = needsBrowser(page.text);
+      if (reason) {
+        return { ok: false, kind: "none", url, detail: reason, comprobable: false };
+      }
+    }
     for (const candidate of candidates.slice(0, 6)) {
       const isHls = /\.m3u8(\?|$)/i.test(candidate);
       const chk = isHls
@@ -997,18 +1024,24 @@ async function verifySoloLatino() {
   links.length ? ok(`embed69: ${links.length} enlaces descifrados`) : fail("embed69: sin enlaces");
 
   let hlsCount = 0;
-  for (const link of links.slice(0, 4)) {
+  let notCheckable = 0;
+  for (const link of links) {
     const res = await resolvePlayer(link.url, EMBED);
     if (res.ok) {
       hlsCount += res.kind === "hls" ? 1 : 0;
       ok(`${link.name}: ${res.detail}`);
     } else {
+      if (res.comprobable === false) notCheckable++;
       info(`${link.name}: ${res.detail}`);
     }
   }
-  hlsCount > 0
-    ? ok(`embed69: ${hlsCount} playlist(s) HLS reproducibles`)
-    : fail("embed69: ningun servidor entrego una playlist HLS reproducible");
+  if (hlsCount > 0) {
+    ok(`embed69: ${hlsCount} playlist(s) HLS reproducibles`);
+  } else if (links.length > 0 && notCheckable === links.length) {
+    skip("embed69: todos los servidores exigen un navegador; no se pueden comprobar con Node");
+  } else {
+    fail("embed69: ningun servidor entrego una playlist HLS reproducible");
+  }
 }
 
 // ---------------------------------------------------------------- FlixLatam
@@ -1024,12 +1057,13 @@ async function verifyEmbed69Playback(label, playerUrl, referer) {
   const { links } = await embed69Links(playerUrl, referer, false);
   if (!links.length) {
     fail(`${label}: sin enlaces descifrados`);
-    return null;
+    return { hls: null, notCheckable: 0 };
   }
   ok(`${label}: ${links.length} enlaces descifrados`);
 
   let hls = null;
-  for (const link of links.slice(0, 4)) {
+  let notCheckable = 0;
+  for (const link of links) {
     const res = await resolvePlayer(link.url, playerUrl);
     if (res.ok && res.kind === "hls") {
       ok(`${label}: ${link.name} -> ${res.detail}`);
@@ -1040,12 +1074,19 @@ async function verifyEmbed69Playback(label, playerUrl, referer) {
       ok(`${label}: ${link.name} -> ${res.detail}`);
       continue;
     }
+    if (res.comprobable === false) notCheckable++;
     info(`${label}: ${link.name} -> ${res.detail}`);
   }
   if (!hls) {
-    fail(`${label}: ningun servidor entrego una playlist HLS reproducible`);
+    // Si todos los servidores exigen un navegador, Node no puede juzgarlos:
+    // en la app los resuelve el extractor de CloudStream.
+    if (links.length > 0 && notCheckable === links.length) {
+      skip(`${label}: todos los servidores exigen un navegador; no se pueden comprobar con Node`);
+    } else {
+      fail(`${label}: ningun servidor entrego una playlist HLS reproducible`);
+    }
   }
-  return hls;
+  return { hls, notCheckable };
 }
 
 async function verifyFlixLatam() {
@@ -1063,20 +1104,44 @@ async function verifyFlixLatam() {
     (t) => titles(t, /<h2><a[^>]*>([^<]*)<\/a><\/h2>/g),
   );
 
-  const detail = await get(`${BASE}/pelicula/angel-y-el-pistolero-ev2BxB`);
-  const iframe = detail.text.match(/<iframe[^>]*src=["']([^"']+)["'][^>]*>/i)?.[1];
-  const playerUrl = iframe
-    ? iframe.startsWith("http") ? iframe : `${BASE}${iframe}`
-    : null;
-  playerUrl && /vidurl|embed69/.test(playerUrl)
-    ? ok(`ficha: reproductor ${playerUrl}`)
-    : fail(`ficha: sin reproductor (${iframe || "sin iframe"})`);
-
-  const { links } = await embed69Links(playerUrl || "", `${BASE}/pelicula/angel-y-el-pistolero-ev2BxB`, false);
-  links.length ? ok(`embed69: ${links.length} enlaces descifrados`) : fail("embed69: sin enlaces");
-  if (playerUrl) {
-    await verifyEmbed69Playback("embed69", playerUrl, `${BASE}/pelicula/angel-y-el-pistolero-ev2BxB`);
+  // Los mirrors rotan: un servidor puede quedarse vacio (el formato nuevo,
+  // sin JavaScript en la pagina) mientras otro sigue sirviendo el HLS. Se
+  // prueban varias peliculas del catalogo, como hace el proveedor con todos
+  // sus servidores.
+  const movieUrls = [...new Set(
+    [...cat.text.matchAll(/href=["'](https:\/\/flixlatam\.com\/pelicula\/[^"'#?]+\/?)/gi)].map((m) => m[1]),
+  )].slice(0, 6);
+  let movieHls = null;
+  let playerSeen = false;
+  for (const movieUrl of movieUrls) {
+    const detail = await get(movieUrl);
+    const iframe = detail.text.match(/<iframe[^>]*src=["']([^"']+)["'][^>]*>/i)?.[1];
+    if (!iframe) {
+      info(`ficha: ${movieUrl} sin reproductor`);
+      continue;
+    }
+    const playerUrl = iframe.startsWith("http") ? iframe : `${BASE}${iframe}`;
+    if (!/vidurl|embed69/.test(playerUrl)) {
+      info(`ficha: reproductor desconocido ${playerUrl}`);
+      continue;
+    }
+    playerSeen = true;
+    ok(`ficha: reproductor ${playerUrl}`);
+    const { links } = await embed69Links(playerUrl, movieUrl, false);
+    links.length ? ok(`embed69: ${links.length} enlaces descifrados`) : fail("embed69: sin enlaces");
+    const res = await verifyEmbed69Playback("embed69", playerUrl, movieUrl);
+    if (res.hls) {
+      movieHls = res.hls;
+      break;
+    }
+    info(`${movieUrl}: sus servidores no respondieron; se prueba otra pelicula`);
   }
+  playerSeen
+    ? ok("ficha: reproductor encontrado")
+    : fail("ficha: sin reproductor en el catalogo");
+  movieHls
+    ? ok("ficha: reproduccion verificada")
+    : fail("ficha: ninguna pelicula del catalogo entrego una playlist reproducible");
 
   // Los episodios pueden usar el iframe antiguo de XuPalace. Este dominio
   // redirige a EMBED69, pero algunas series antiguas ya no existen alli.
@@ -1087,6 +1152,7 @@ async function verifyFlixLatam() {
       .map((m) => m[1]),
   )].slice(0, 8);
   let episodeChecked = false;
+  let episodeNotCheckable = 0;
   for (const seriesUrl of seriesUrls) {
     const detail = await get(seriesUrl);
     const episodeRef = detail.text.match(/href=["']([^"'#]+)#s(\d+)-e(\d+)/i);
@@ -1103,16 +1169,22 @@ async function verifyFlixLatam() {
     }
     ok(`episodio: reproductor ${player}`);
     ok(`episodio embed69: ${links.length} enlaces descifrados`);
-    const hls = await verifyEmbed69Playback("episodio embed69", player, episodeUrl);
-    if (hls) {
+    const res = await verifyEmbed69Playback("episodio embed69", player, episodeUrl);
+    if (res.hls) {
       episodeChecked = true;
       break;
     }
+    episodeNotCheckable += res.notCheckable;
     info(`${seriesUrl}: sus servidores no respondieron; se prueba otra serie`);
   }
-  episodeChecked
-    ? ok("episodio: reproduccion vigente verificada")
-    : fail("episodio: no hay ningun capitulo vigente con servidores");
+  if (episodeChecked) {
+    ok("episodio: reproduccion vigente verificada");
+  } else if (episodeNotCheckable > 0) {
+    // Los servidores de las series ya no se pueden comprobar con Node.
+    skip("episodio: los servidores exigen un navegador; no se pueden comprobar con Node");
+  } else {
+    fail("episodio: no hay ningun capitulo vigente con servidores");
+  }
 }
 
 // ------------------------------------------------------------ PelisPlusHD

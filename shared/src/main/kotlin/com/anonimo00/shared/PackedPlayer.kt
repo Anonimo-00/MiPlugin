@@ -1,5 +1,6 @@
 package com.anonimo00.shared
 
+import android.util.Log
 import com.lagradost.cloudstream3.app
 import java.net.URI
 
@@ -22,6 +23,9 @@ object PackedPlayer {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
 
+    /** Etiqueta de los mensajes de diagnostico. */
+    private const val TAG = "PackedPlayer"
+
     /** Fuente de video encontrada en el JavaScript del reproductor. */
     data class Source(
         /** Nombre de la clave original (`hls2`, `file`...). */
@@ -31,16 +35,26 @@ object PackedPlayer {
         /** Pagina que debe enviarse como `Referer`. */
         val referer: String,
     ) {
+        /** true si la URL es una playlist HLS con extension `.m3u8`. */
+        val isM3u8: Boolean
+            get() = url.substringBefore('?').lowercase().endsWith(".m3u8")
+
         /**
          * true si la fuente es una playlist HLS.
          *
          * En la misma pagina suele haber tambien ficheros `.txt` (informes)
          * o imagenes: no se pueden reproducir y no deben ofrecerse.
+         *
+         * Excepcion: los mirrors de VidHide esconden el master playlist en
+         * un `.txt` (`master.txt`) para disimular que es HLS. Cuando la clave
+         * es del reproductor (`hls2`, `hls3`...) ese `.txt` si es el manifest
+         * y el servidor lo sirve como `application/vnd.apple.mpegurl`.
          */
         val isPlaylist: Boolean
             get() {
                 val clean = url.substringBefore('?').lowercase()
-                return clean.endsWith(".m3u8") || clean.contains("/m3u8/")
+                if (clean.endsWith(".m3u8") || clean.contains("/m3u8/")) return true
+                return key.startsWith("hls") && clean.endsWith(".txt")
             }
     }
 
@@ -75,6 +89,13 @@ object PackedPlayer {
         """wurl\s*[:=]\s*["']([^"']+)["']""",
         RegexOption.IGNORE_CASE,
     )
+
+    /**
+     * URL suelta de playlist o video dentro del JavaScript.
+     *
+     * Ojo: el patron usa grupos que no capturan (`(?:...)`), asi que el
+     * match completo se lee con `value` y no con `groupValues[1]`.
+     */
     private val STREAM_URL_REGEX = Regex(
         """https?://[^"'\\\s]+(?:\.m3u8|\.mp4|\.txt)(?:\?[^"'\\\s]*)?""",
         RegexOption.IGNORE_CASE,
@@ -100,7 +121,23 @@ object PackedPlayer {
                 put("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             },
         )
-        val html = response.text
+        val sources = sources(response.text, playerUrl)
+        Log.i(
+            TAG,
+            "Reproductor $playerUrl: ${sources.size} fuentes, " +
+                "${sources.count { it.isPlaylist }} playlists",
+        )
+        return sources
+    }
+
+    /**
+     * Extrae las fuentes de video del HTML de un reproductor.
+     *
+     * Es una funcion pura (no hace peticiones) para que se pueda probar en
+     * la JVM con paginas reales capturadas: el desempaquetado es justo el
+     * punto donde la app puede fallar y el verificador de Node no lo cubre.
+     */
+    fun sources(html: String, playerUrl: String): List<Source> {
         val texts = linkedSetOf<String>()
         unpack(html)?.let { texts.add(it) }
         // Algunos reproductores ya entregan el JavaScript sin empaquetar.
@@ -121,10 +158,15 @@ object PackedPlayer {
                 addSource(found, "file", match.groupValues[1], playerUrl)
             }
             for (match in STREAM_URL_REGEX.findAll(text)) {
-                addSource(found, "url", match.groupValues[1], playerUrl)
+                // El patron no captura grupos: se usa el match completo.
+                addSource(found, "url", match.value, playerUrl)
             }
         }
-        return found.values.sortedWith(compareBy { priority(it.key) }).toList()
+        // Las playlists `.m3u8` van primero: son las que el reproductor
+        // reconoce sin depender del content-type que mande el servidor.
+        return found.values.sortedWith(
+            compareBy<Source> { if (it.isM3u8) 0 else 1 }.thenBy { priority(it.key) },
+        ).toList()
     }
 
     /** Anade una fuente si parece una playlist o un video. */
@@ -175,7 +217,7 @@ object PackedPlayer {
      * palabra del payload se sustituye por el simbolo de la tabla, sin volver
      * a interpretar lo ya sustituido.
      */
-    private fun unpack(html: String): String? {
+    internal fun unpack(html: String): String? {
         if (!PACKED_MARKER.containsMatchIn(html)) return null
         val match = PACKED_PAYLOAD.find(html) ?: return null
         val payload = match.groupValues[1].replace("\\'", "'")
