@@ -196,13 +196,20 @@ class FlixLatamProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit,
     ): Boolean {
         val links = FlixLatamPlayer.resolve(data)
-        // Para la descarga, conviene probar primero los enlaces de extractor
-        // externo (VIDEO, p. ej. Voe MP4 directo) antes que los HLS ya
-        // resueltos (M3U8): un playlist HLS puede estar vacio o sin
-        // segmentos .ts y la descarga se cancela sin probar el siguiente
-        // servidor, mientras un MP4 directo se descarga sin problemas.
+        // Para la descarga y reproduccion, entreganse primero los enlaces
+        // 'direct' (HLS ya resueltos por PackedPlayer de hosts VidHide como
+        // morencius.com), que ya estan listos para reproducir. Los enlaces
+        // externos (Voe, Streamwish...) requieren el extractor de
+        // CloudStream, que se ejecuta en paralelo y puede cancelar la
+        // descarga si el primero que responde (p. ej. Streamwish) entrega un
+        // playlist HLS sin segmentos .ts antes de que Voe entregue su MP4
+        // directo. Como fallback, si no hay enlaces direct, se entregan los
+        // externos como antes.
+        val directLinks = links.filter { it.direct }
+        val externalLinks = links.filter { !it.direct }
+        val linksToEmit = if (directLinks.isNotEmpty()) directLinks else externalLinks
         val ordered = LinkFilter.prioritize(
-            links,
+            linksToEmit,
             nameOf = { it.name },
             urlOf = { it.url },
             preferMp4ForDownload = true,
