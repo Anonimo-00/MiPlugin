@@ -59,7 +59,7 @@ Estado **a 15/12/2026**, con la última ejecución de `node tools/verify.mjs`
 | Proveedor | Catálogo | Búsqueda | Ficha | Reproducción verificada | Cómo llega el vídeo |
 |---|---|---|---|---|---|
 | SoloLatino | ⛔ omitido (Cloudflare) | ⛔ omitido | ⛔ omitido | ✅ **HLS 1280×720** | `player.pelisserieshoy.com` + `embed69.org` (LAT/SUB) |
-| FlixLatam | ✅ | ✅ 23/24 relevantes | ✅ | ✅ **HLS 1920×1080** | `embed69.org/f/<id>` → `dataLink` → vidhide/voe/streamwish |
+| FlixLatam | ✅ | ✅ 23/24 relevantes | ✅ | ✅ **HLS 1920×1080** | `embed69.org/f/<id>` → `dataLink` **o** lista `<li data-url>` → vidhide/voe/streamwish/dood |
 | PelisPlusHD | ✅ | ✅ 30/40 relevantes | ✅ | ✅ **HLS** | `li[data-url]` → `nupload.my` (3 servidores, fallback) |
 | Gnula | ✅ 5819 entradas | ✅ 24/24 | ✅ | ✅ **HLS 640×266** | `/wp-api/v1/player` → vimeos |
 | Cinecalidad | ✅ 8432 entradas | ✅ 24/24 | ✅ | ✅ **HLS 640×266** | `/wp-api/v1/player` → voe + vimeos |
@@ -72,7 +72,7 @@ Estado **a 15/12/2026**, con la última ejecución de `node tools/verify.mjs`
 | HDFull | ⚠️ requiere cuenta | ⚠️ | ⚠️ | ⚠️ no verificable sin credenciales | login → cookie `PHPSESSID` → tabla de servidores |
 | DlnaCaster / TimeFix | — | — | — | — | utilidades, sin contenido remoto |
 
-### SoloLatino: el WebView y las Client Hints
+### SoloLatino: el WebView, las Client Hints y las navegaciones
 
 Cloudflare no deja pasar al cliente HTTP de `sololatino.net` (403 por la
 huella TLS), así que el proveedor carga las páginas en un **WebView real** y
@@ -81,19 +81,41 @@ WebView es otro: el sitio tiene su propia comprobación y responde con una
 página propia —*"Navegador no compatible detectado"* y la insignia
 *"App no autorizada"*— cuando el User-Agent y las Client Hints no cuadran.
 
-Comprobado en el **moto g52** (Android 12, Chrome 158.0.8127.125, WebView
-158.0.8127.92):
+**Lo que se comprobó en el moto g52** (Android 12, Chrome 158.0.8127.125,
+WebView 158.0.8127.92), con el protocolo DevTools del navegador:
 
-- **Chrome real** en ese mismo móvil carga `/buscar?q=crimen` con 75
-  resultados.
-- El **WebView de CloudStream** recibe la página de rechazo, y tampoco lo
-  esquiva cambiando a un user-agent de escritorio.
-- El WebView no trae `androidx.webkit` (la app de CloudStream no lo
-  incluye), así que **`WebSettingsCompat.setUserAgentMetadata()` no está
-  disponible**: las Client Hints no se pueden ajustar con la API oficial.
-  Como mucho se pueden **añadir cabeceras a la navegación** con
-  `loadUrl(url, headers)`; el resto de peticiones (las de `fetch()`) no
-  admiten cabeceras `Sec-*` porque el navegador las descarta.
+- **Chrome real** carga `/buscar?q=crimen` con 75 resultados.
+- El sitio **acepta cualquier combinación** desde ese navegador: el
+  user-agent del WebView (con `; wv` y `Version/4.0`), el de Chrome sin esas
+  marcas, con Client Hints de Chrome, sin Client Hints, y con las cabeceras
+  `Sec-CH-UA` escritas a mano. **El rechazo no es por el user-agent.**
+- Doce peticiones seguidas con dos segundos de diferencia **no** fuerzan
+  ningún bloqueo en Chrome: tampoco es por el ritmo.
+- La comprobación del sitio (`_slP` en `build/assets/app-*.js`) es para la
+  cabecera `X-SL-Render` de la API del reproductor: devuelve
+  `tampered_bridge` si `navigator.webdriver` está activo y `tampered_brand`
+  si el `#main-header` no se ve. El plugin calcula esa firma en Kotlin
+  (`SoloLatinoShield`), así que no le afecta.
+
+El bloqueo real en la app tenía otra causa, y eran **dos**:
+
+1. Las páginas se pedían con `fetch()` desde dentro del WebView. Esas
+   peticiones salen **sin las Client Hints** (el motor las descarta) y con
+   `Sec-Fetch-Mode: cors` en vez de las de una navegación: Cloudflare las
+   bloquea. Ahora **cada página se pide como navegación** (`loadUrl` con el
+   user-agent y las Client Hints) y se lee su DOM.
+2. La espera por el **cupo de peticiones** estaba dentro del tiempo del
+   navegador (30 s) y podía durar 90 s: la petición moría antes de tiempo y
+   se informaba como *"Cloudflare ha bloqueado"* (el cliente HTTP de
+   respaldo, que está bloqueado siempre, tapaba el error real). Ahora la
+   espera está acotada a 45 s y el tiempo del navegador es de 90 s.
+
+El WebView no trae `androidx.webkit` (la app de CloudStream no lo
+incluye), así que **`WebSettingsCompat.setUserAgentMetadata()` no está
+disponible**: las Client Hints no se pueden ajustar con la API oficial.
+Como mucho se pueden **añadir cabeceras a la navegación** con
+`loadUrl(url, headers)`; el resto de peticiones (las de `fetch()`) no
+admiten cabeceras `Sec-*` porque el navegador las descarta.
 
 Por eso desde la v69 el proveedor **prueba tres perfiles** de Client Hints y
 va cambiando de uno a otro cada vez que el sitio lo rechaza:
@@ -215,6 +237,27 @@ cada sitio cuando cambia.
   son mirrors reales. Traducirlos a `vidhidepro.com`/`streamwish.to` entrega
   404. `fixHost` solo se usa para una lista corta de mirrors de streamwish que
   sí están caídos (`swdyu`, `cybervynx`, `dumbalag`).
+
+> **El reproductor tiene dos formatos (corregido en la v70).** En unas
+> películas los servidores van en el array `dataLink` cifrado; en otras (series y
+> animes, como *Sword Art Online Progressive*) la página **no trae `dataLink`**:
+> publica una lista con un `<li>` por servidor:
+>
+> ```html
+> <li data-url="https://doodstream.com/e/abc" data-lang="0">
+>   <img ...><span>dood</span><p>Stream HD</p>
+> </li>
+> ```
+>
+> `data-lang="0"` es Latino y `data-lang="2"` Subtitulado; los `<li>` con
+> `data-download="1"` son descargas (1fichier), no reproductores, y se
+> descartan. Antes el plugin solo leía el primer formato, así que esas
+> películas terminaban con *"Enlaces no encontrados"* en la app aunque el
+> reproductor tuviera servidores de sobra. El parseo vive ahora en
+> `Embed69.parseServerList()`, una **función pura** probada en la JVM con una
+> página real capturada
+> (`FlixLatamProvider/src/test/resources/embed69-list.html`), y el verificador
+> de Node comprueba el formato en vivo contra el reproductor real.
 
 ### VidHide / mirrors rotados — `shared/PackedPlayer.kt`
 
@@ -438,6 +481,21 @@ Comprobado en local: reintroduciendo el bug, la prueba 2 falla con
 `tools/changed-modules.mjs` trata cualquier cambio en `shared/` como un cambio
 que puede afectar a todos los proveedores.
 
+### `Embed69ListTest.kt` — el segundo formato del reproductor
+
+El reproductor de EMBED69 publica los servidores de dos maneras (array
+`dataLink` cifrado o lista `<li data-url>`). El verificador de Node usa su
+propio parser, así que el formato nuevo se cubre con una prueba del port
+Kotlin: `FlixLatamProvider/src/test/kotlin/.../Embed69ListTest.kt` lee
+`Embed69.parseServerList()` con un fragmento real del reproductor
+(`embed69-list.html`) y comprueba que:
+
+1. se leen los cuatro reproductores que publica la página;
+2. las descargas directas (`1fichier`) se descartan;
+3. se distingue el idioma de cada servidor (LAT y SUB);
+4. el referer que se entrega es el del reproductor;
+5. una página sin servidores no lanza nada.
+
 ### Red de seguridad del CI
 
 - `validate-pr.yml` (obligatorio en cada PR): tests Gradle de los módulos
@@ -504,7 +562,7 @@ instalación de todas las extensiones a la vez.
 
 | # | Tema | Estado | Qué hacer |
 |---|---|---|---|
-| 1 | **SoloLatino** responde *"App no autorizada"* en algunos WebView | En prueba (v69) | El sitio acepta a **Chrome real** del mismo móvil (75 resultados) y rechaza al WebView: la diferencia son las Client Hints. Desde la v69 el proveedor prueba tres perfiles (Chrome completo, las nativas del motor y las básicas) cada vez que el sitio lo rechaza. Falta ver cuál acepta en el dispositivo. |
+| 1 | **SoloLatino** bloquea las peticiones hechas con `fetch()` desde el WebView | Corregido (v70) | El sitio **no** rechaza por el user-agent ni por las Client Hints (comprobado con el protocolo DevTools en el móvil: acepta cualquier combinación). Lo que bloqueaba Cloudflare eran las peticiones de `fetch()`, que salen sin las Client Hints; ahora cada página se pide como navegación. Además la espera por el cupo de peticiones ya no se come el tiempo del navegador (90 s) y el error que se informa es el real. |
 | 2 | Cloudflare bloquea el cliente HTTP de **SoloLatino** | Workaround | El proveedor usa WebView real; el verificador omite catálogo/búsqueda/ficha de ese sitio. |
 | 3 | **HDFull** sin credenciales | Bloqueado | La validación de vídeo real necesita usuario y contraseña. |
 | 4 | CDN de **ok.ru** no contesta desde la red de pruebas | Informativo | Se anota y se pasa al siguiente servidor; no invalida al proveedor. |
@@ -513,6 +571,7 @@ instalación de todas las extensiones a la vez.
 | 7 | Verificación **en dispositivo** | Hecho (v68) | Comprobado con ADB en un **moto g52** con **CloudStream 4.9.1**: así se localizó el bug del port Kotlin (`No group 1`) que la suite de Node no veía. Con la v68 ya instalada, FlixLatam resuelve el HLS y **la película se reproduce** en el móvil. |
 | 8 | **HLS directo** en hosters que solo dan MP4 | Documentado | Se acepta medio directo con `Range`; no se puede exigir HLS ahí. |
 | 9 | Cloudflare bloquea la IP del **runner de GitHub** (`flixcorn.net` entre otros) | Workaround | El verificador omite el proveedor con el motivo; si se omite más de un tercio de los proveedores, la suite falla. |
+| 10 | **EMBED69** publica los servidores en dos formatos distintos | Resuelto (v70) | Con el array `dataLink` cifrado y con una lista `<li data-url>`. El plugin solo leía el primero: las películas y series del segundo formato terminaban con *"Enlaces no encontrados"*. Ahora se leen los dos (`Embed69.parseServerList()`), con prueba JVM y comprobación en vivo en el verificador. |
 
 ---
 
@@ -526,9 +585,10 @@ instalación de todas las extensiones a la vez.
    comprobación (catálogo, búsqueda, ficha y reproducción) con los otros
    proveedores, revisando `logcat` en busca de `ApiError`,
    `DigestException`, `Mismatched digest` o `No se obtuvo ningun enlace`.
-2. **Cerrar el punto 1 de la tabla de bloqueos**: la v69 prueba tres perfiles de
-   Client Hints cada vez que SoloLatino rechaza al navegador; falta ver en el
-   móvil cuál de ellos pasa y dejar el bueno como el que se usa siempre.
+2. **Comprobar SoloLatino en el móvil**: la v70 pide las páginas como
+   navegación (no con `fetch()`) y espera al cupo de peticiones sin que se
+   agote el tiempo del navegador. Falta ver la búsqueda y la reproducción en
+   el dispositivo.
 3. **Validar HDFull** con credenciales de prueba.
 
 ### Backlog técnico

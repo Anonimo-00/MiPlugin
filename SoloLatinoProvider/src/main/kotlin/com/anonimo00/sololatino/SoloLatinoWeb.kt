@@ -171,7 +171,9 @@ internal object SoloLatinoWeb {
                 saveQuota()
                 return
             }
-            WINDOW_MS - (now - requestTimes.first())
+            // La espera se acota: es mejor preguntar y que el sitio lo
+            // rechace que no responder nunca.
+            minOf(QUOTA_WAIT_MS, WINDOW_MS - (now - requestTimes.first()))
         }
         if (wait <= 0L) return
         Log.w(
@@ -1110,10 +1112,8 @@ internal class SoloLatinoBrowser internal constructor() {
      * @see html
      */
     private suspend fun loadPage(url: String, waitSelector: String?): String {
-        ensureOrigin(url)
-        // If the page is already loaded (it had to be loaded as a navigation
-        // because the site only answers that route to navigations), its DOM
-        // is used directly: asking for it again with `fetch` fails.
+        // If the page is already loaded, its DOM is what is needed: there is
+        // no need to ask for it again.
         val current = SoloLatinoWeb.pageUrl()
         val target = url.substringBefore("#")
         if (SoloLatinoWeb.normalizeUrl(current) == SoloLatinoWeb.normalizeUrl(target)) {
@@ -1131,14 +1131,25 @@ internal class SoloLatinoBrowser internal constructor() {
                     SoloLatinoWeb.TAG,
                     "la pagina cargada es la de rechazo: se vuelve a pedir: $url",
                 )
-                SoloLatinoWeb.forceReload = true
-                ensureOrigin(url)
             }
+            SoloLatinoWeb.forceReload = true
         }
-        // Peticion desde dentro de la pagina. Cloudflare la bloquea con un
-        // 403 de vez en cuando: el bloqueo dura unos segundos, asi que se
-        // reintenta una vez antes de recurrir a la navegacion (que es mas
-        // lenta).
+        // La pagina se pide como navegacion y no con `fetch()`: la
+        // peticion sale con el User-Agent y las Client Hints del navegador
+        // (las peticiones de `fetch()` las descarta el motor y salen sin
+        // ellas) y con las cabeceras `Sec-Fetch-*` de una navegacion de
+        // verdad. Cloudflare no bloquea esas peticiones, pero si bloquea
+        // las de `fetch()`.
+        val dom = runCatching { navigateAndRead(url, waitSelector) }.getOrNull().orEmpty()
+        if (dom.isNotBlank()) {
+            Log.d(SoloLatinoWeb.TAG, "html navegacion ok (${dom.length} chars): $url")
+            checkBlocked(dom, url)
+            SoloLatinoWeb.remember(url, dom)
+            return dom
+        }
+        // Respaldo: peticion desde dentro de la pagina. Cloudflare la
+        // bloquea con un 403 de vez en cuando: el bloqueo dura unos
+        // segundos, asi que se reintenta una vez.
         var status = 0
         for (attempt in 1..2) {
             if (attempt > 1) delay(2000L)
@@ -1158,17 +1169,6 @@ internal class SoloLatinoBrowser internal constructor() {
                 SoloLatinoWeb.TAG,
                 "html $status con fetch (intento $attempt): $url",
             )
-        }
-        Log.d(
-            SoloLatinoWeb.TAG,
-            "html $status con fetch, se carga como navegacion: $url",
-        )
-        val dom = runCatching { navigateAndRead(url, waitSelector) }.getOrNull().orEmpty()
-        if (dom.isNotBlank()) {
-            Log.d(SoloLatinoWeb.TAG, "html navegacion ok (${dom.length} chars): $url")
-            checkBlocked(dom, url)
-            SoloLatinoWeb.remember(url, dom)
-            return dom
         }
         throw SoloLatinoBlockedException(
             "sololatino.net respondio HTTP $status a $url",
@@ -1254,7 +1254,7 @@ internal class SoloLatinoBrowser internal constructor() {
         // corto o si Cloudflare estaba comprobando el navegador.
         for (attempt in 1..2) {
             SoloLatinoWeb.waitTurn()
-            if (!SoloLatinoWeb.loadOnce(url, timeoutMs = 10_000)) continue
+            if (!SoloLatinoWeb.loadOnce(url, timeoutMs = 20_000)) continue
             val dom = readStableDom(waitSelector)
             if (dom.isNotBlank()) return dom
         }
@@ -1474,24 +1474,6 @@ internal class SoloLatinoBrowser internal constructor() {
             ok = json.optBoolean("ok"),
             body = json.optString("body"),
         )
-    }
-
-    /** Makes sure a page of the same origin as [url] is loaded. */
-    private suspend fun ensureOrigin(url: String) {
-        val target = originOf(url)
-        // Con `forceReload` la pagina se carga otra vez aunque el origen sea
-        // el mismo: hace falta cuando cambia el user-agent, porque la pagina
-        // que hay cargada se sirvio con el antiguo.
-        if (SoloLatinoWeb.origin == target && !SoloLatinoWeb.forceReload) return
-        // The page that is asked for is loaded directly (and not the
-        // homepage): its DOM is what is needed and loading two pages made the
-        // resolution of an episode take more than 30 seconds, which is the
-        // limit that the app gives to the downloads.
-        val page = if (url == SoloLatinoWeb.HOME) SoloLatinoWeb.HOME else url
-        if (!SoloLatinoWeb.load(page)) {
-            throw SoloLatinoBlockedException("No se pudo cargar $page en el navegador")
-        }
-        SoloLatinoWeb.forceReload = false
     }
 
     private fun originOf(url: String): String {
