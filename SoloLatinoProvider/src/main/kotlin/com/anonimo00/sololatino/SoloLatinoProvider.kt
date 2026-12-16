@@ -51,8 +51,11 @@ class SoloLatinoProvider : MainAPI() {
     override val hasMainPage = true
     override val hasChromecastSupport = true
     override val hasDownloadSupport = true
-    /** La busqueda tarda: hay que arrancar el navegador y cargar la pagina. */
-    override val searchTimeoutMs: Long = 60_000
+    /**
+     * La busqueda tarda: hay que arrancar el navegador, cargar la pagina y,
+     * si el cupo de peticiones esta lleno, esperar a que se libere.
+     */
+    override val searchTimeoutMs: Long = 120_000
     /**
      * Resolver un episodio abre el navegador, carga la ficha y llama a la API
      * del reproductor. Con el limite por defecto de 2 minutos la descarga se
@@ -94,19 +97,21 @@ class SoloLatinoProvider : MainAPI() {
         // SoloLatinoWeb.html).
         val web = tryBrowser(url, waitSelector)
         if (web != null && web.isSuccess) return Jsoup.parse(web.getOrThrow())
+        val browserError = web?.exceptionOrNull()?.message
         val http = runCatching { SoloLatinoNet.requests.get(url).text }
         if (http.isSuccess) {
             val body = http.getOrThrow()
             if (isBlocked(body)) {
                 throw SoloLatinoBlockedException(
-                    "Cloudflare ha bloqueado el acceso a sololatino.net ($url)"
+                    "Cloudflare ha bloqueado el acceso a sololatino.net ($url)" +
+                        (browserError?.let { " (navegador: $it)" } ?: ""),
                 )
             }
             return Jsoup.parse(body)
         }
         android.util.Log.w(
             SoloLatinoWeb.TAG,
-            "No se pudo cargar $url: ${web?.exceptionOrNull()?.message}",
+            "No se pudo cargar $url: $browserError",
         )
         throw web?.exceptionOrNull()
             ?: http.exceptionOrNull()
@@ -403,7 +408,7 @@ class SoloLatinoProvider : MainAPI() {
          * a las demas sin servir (la app solo da 120 segundos para toda la
          * portada).
          */
-        private const val BROWSER_TIMEOUT_MS = 30_000L
+        private const val BROWSER_TIMEOUT_MS = 90_000L
     }
 }
 
