@@ -40,7 +40,7 @@ internal object LinkFilter {
         return items.sortedWith(compareBy(
             { -languageRank(nameOf(it)) },    // LAT (0) antes que ES (1) antes que otros (2)
             { -qualityRank(nameOf(it)) },     // más resolución primero
-            { mp4Rank(urlOf(it), preferMp4ForDownload) }, // MP4 primero si se pide
+            { mp4Rank(nameOf(it), urlOf(it), preferMp4ForDownload) }, // MP4/voe primero si se pide
             { nameOf(it) },
         ))
     }
@@ -66,7 +66,7 @@ internal object LinkFilter {
         }
     }
 
-    /** 0 = MP4 directo (si se pide priorizar), 1 = cualquier otro. */
-    private fun mp4Rank(url: String, preferMp4: Boolean): Int =
-        if (preferMp4 && url.endsWith(".mp4", ignoreCase = true)) 0 else 1
+    /** 0 = MP4 directo o Voe (si se pide priorizar para descarga), 1 = cualquier otro. */
+    private fun mp4Rank(name: String, url: String, preferMp4: Boolean): Int =
+        if (preferMp4 && (url.endsWith(".mp4", ignoreCase = true) || name.contains("voe", ignoreCase = true))) 0 else 1
 }
