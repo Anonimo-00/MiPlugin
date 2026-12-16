@@ -196,44 +196,25 @@ class FlixLatamProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit,
     ): Boolean {
         val links = FlixLatamPlayer.resolve(data)
-        // Para la descarga y reproduccion, entreganse primero los enlaces
-        // 'direct' (HLS ya resueltos por PackedPlayer de hosts VidHide como
-        // morencius.com), que ya estan listos para reproducir. Los enlaces
-        // externos (Voe, Streamwish...) requieren el extractor de
-        // CloudStream, que se ejecuta en paralelo y puede cancelar la
-        // descarga si el primero que responde (p. ej. Streamwish) entrega un
-        // playlist HLS sin segmentos .ts antes de que Voe entregue su MP4
-        // directo. Como fallback, si no hay enlaces direct, se entregan los
-        // externos como antes.
-        val directLinks = links.filter { it.direct }
-        val externalLinks = links.filter { !it.direct }
-        val linksToEmit = when {
-            directLinks.isNotEmpty() -> directLinks
-            externalLinks.isNotEmpty() -> {
-                // Cuando no hay enlaces direct, entregar solo el mejor enlace
-                // externo (MP4 directo de Voe primero). Los extractores
-                // externos se ejecutan en paralelo en CloudStream: si
-                // entregamos varios, el primero que responde (p. ej.
-                // Streamwish con un playlist HLS sin segmentos .ts) cancela
-                // la descarga antes de probar el MP4 directo de Voe.
-                externalLinks.sortedWith(
-                    compareBy({ !it.url.endsWith(".mp4", ignoreCase = true) }, { it.name }),
-                ).take(1)
-            }
-            else -> emptyList()
-        }
-        val ordered = LinkFilter.prioritize(
-            linksToEmit,
+        val allOrdered = LinkFilter.prioritize(
+            links,
             nameOf = { it.name },
             urlOf = { it.url },
             preferMp4ForDownload = true,
         )
+        val directLinks = allOrdered.filter { it.direct }
+        val externalLinks = allOrdered.filter { !it.direct }
+        val linksToEmit = when {
+            directLinks.isNotEmpty() -> directLinks
+            externalLinks.isNotEmpty() -> externalLinks.take(3)
+            else -> emptyList()
+        }
         var emitted = 0
         val linkCallback: (ExtractorLink) -> Unit = { link ->
             emitted++
             callback(link)
         }
-        for (link in ordered) {
+        for (link in linksToEmit) {
             if (link.direct) {
                 // El dominio rotado ya se ha resuelto hasta el HLS. Se entrega
                 // directamente, con el Referer y el user-agent que pide el CDN.
