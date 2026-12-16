@@ -3,6 +3,7 @@ package com.anonimo00.sololatino
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
+import android.os.Build
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
@@ -266,19 +267,108 @@ internal object SoloLatinoWeb {
     )
 
     /**
-     * Client Hints de Chrome en Android.
+     * Perfiles de Client Hints que se prueban cuando el sitio rechaza al
+     * navegador.
      *
      * El sitio comprueba que el User-Agent y los Client Hints pertenezcan al
-     * mismo navegador oficial. Antes se declaraba Brave en estas cabeceras
-     * mientras el motor era Chromium: esa combinacion se rechazaba con
-     * "App no autorizada". Ahora se declara Chrome, que es el navegador
-     * instalado y verificado en el dispositivo.
+     * mismo navegador oficial y responde "App no autorizada" cuando no
+     * cuadran. El problema es que el motor del WebView (Chromium) y el
+     * user-agent que se declara (Chrome) no son exactamente lo mismo, asi
+     * que hay que probar como quedan las cabeceras en cada caso:
+     *
+     *  - [CHROME]: se manda la lista completa de marcas de Chrome (y la de
+     *    versiones completas), de forma que las cabeceras que ve el servidor
+     *    sean las de un Chrome de verdad. Es el perfil con el que se empieza.
+     *  - [NATIVE]: no se manda ninguna a mano. Chromium manda las suyas, que
+     *    siempre son coherentes entre si, pero su lista de marcas no incluye
+     *    la de Chrome.
+     *  - [BASIC]: solo las tres Client Hints basicas (lo que se usaba antes).
      */
-    private val CHROME_CLIENT_HINTS = mapOf(
-        "Sec-CH-UA" to "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\"",
-        "Sec-CH-UA-Mobile" to "?1",
-        "Sec-CH-UA-Platform" to "\"Android\"",
-    )
+    private enum class ClientHintsProfile {
+        CHROME,
+        NATIVE,
+        BASIC,
+    }
+
+    /** Version del motor que se usa si no se puede leer la del WebView. */
+    private const val DEFAULT_WEBVIEW_VERSION = "158.0.8127.92"
+
+    /**
+     * Version del WebView instalado (la del motor Chromium).
+     *
+     * De ella sale el numero de Chrome que se declara: el sitio compara la
+     * version del user-agent con la de las Client Hints y las dos tienen que
+     * ser la misma.
+     */
+    private fun webViewVersion(): String =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { WebView.getCurrentWebViewPackage()?.versionName }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: DEFAULT_WEBVIEW_VERSION
+        } else {
+            DEFAULT_WEBVIEW_VERSION
+        }
+
+    /** Client Hints de Chrome, completas y coherentes entre si. */
+    private fun chromeClientHints(): Map<String, String> {
+        val full = webViewVersion()
+        val major = full.substringBefore(".")
+        return mapOf(
+            "Sec-CH-UA" to
+                "\"Chromium\";v=\"$major\", \"Not.A/Brand\";v=\"24\", " +
+                "\"Google Chrome\";v=\"$major\"",
+            "Sec-CH-UA-Full-Version-List" to
+                "\"Chromium\";v=\"$full\", \"Not.A/Brand\";v=\"24.0.0.0\", " +
+                "\"Google Chrome\";v=\"$full\"",
+            "Sec-CH-UA-Full-Version" to "\"$full\"",
+            "Sec-CH-UA-Mobile" to "?1",
+            "Sec-CH-UA-Platform" to "\"Android\"",
+        )
+    }
+
+    /** Solo las Client Hints basicas (lo que se mandaba antes). */
+    private fun basicClientHints(): Map<String, String> {
+        val major = webViewVersion().substringBefore(".")
+        return mapOf(
+            "Sec-CH-UA" to
+                "\"Chromium\";v=\"$major\", \"Not.A/Brand\";v=\"24\", " +
+                "\"Google Chrome\";v=\"$major\"",
+            "Sec-CH-UA-Mobile" to "?1",
+            "Sec-CH-UA-Platform" to "\"Android\"",
+        )
+    }
+
+    /** Perfil de Client Hints que se usa ahora mismo. */
+    @Volatile
+    private var clientHintsProfile = ClientHintsProfile.CHROME
+
+    /** Cabeceras de Client Hints del perfil actual. */
+    private fun clientHints(): Map<String, String> = when (clientHintsProfile) {
+        ClientHintsProfile.NATIVE -> emptyMap()
+        ClientHintsProfile.CHROME -> chromeClientHints()
+        ClientHintsProfile.BASIC -> basicClientHints()
+    }
+
+    /**
+     * Cambia al siguiente perfil de Client Hints.
+     *
+     * Se usa cuando el sitio rechaza al navegador: lo que ve el servidor
+     * depende de como se mezclan las Client Hints del motor con las que se
+     * declaran a mano, asi que se prueban las tres combinaciones.
+     *
+     * @return true si se ha cambiado de perfil.
+     */
+    internal fun nextClientHintsProfile(): Boolean {
+        val next = when (clientHintsProfile) {
+            ClientHintsProfile.CHROME -> ClientHintsProfile.NATIVE
+            ClientHintsProfile.NATIVE -> ClientHintsProfile.BASIC
+            ClientHintsProfile.BASIC -> ClientHintsProfile.CHROME
+        }
+        clientHintsProfile = next
+        Log.w(TAG, "Se prueban otros Client Hints: $next")
+        return true
+    }
 
     /** Chrome de escritorio, para cuando el sitio no acepta el del movil. */
     private const val DESKTOP_USER_AGENT =
@@ -296,13 +386,16 @@ internal object SoloLatinoWeb {
      * Los siguientes son la reserva por si el sitio deja de aceptar el
      * primero.
      */
-    private val USER_AGENTS = listOf(
-        "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 " +
-            "(KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36",
-        "Mozilla/5.0 (Linux; Android 12; moto g52) AppleWebKit/537.36 " +
-            "(KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36",
-        DESKTOP_USER_AGENT,
-    )
+    private val USER_AGENTS: List<String> by lazy {
+        val major = webViewVersion().substringBefore(".")
+        listOf(
+            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/$major.0.0.0 Mobile Safari/537.36",
+            "Mozilla/5.0 (Linux; Android 12; moto g52) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/$major.0.0.0 Mobile Safari/537.36",
+            DESKTOP_USER_AGENT,
+        )
+    }
 
     /**
      * User-agent que se usa en el navegador.
@@ -646,10 +739,10 @@ internal object SoloLatinoWeb {
         }.getOrNull().orEmpty()
         withContext(Dispatchers.Main) {
             // `loadUrl` solo permite anadir cabeceras en la primera peticion
-            // de una navegacion. Se incluyen los Client Hints de Chrome para
+            // de una navegacion. Se anaden los Client Hints del perfil actual
             // que coincidan con el user-agent y el sitio no responda con
             // "App no autorizada".
-            val navigationHeaders = headers + CHROME_CLIENT_HINTS
+            val navigationHeaders = headers + clientHints()
             web.loadUrl(url, navigationHeaders)
         }
         val target = url.substringBefore("#")
@@ -986,6 +1079,10 @@ internal class SoloLatinoBrowser internal constructor() {
                     SoloLatinoWeb.TAG,
                     "el sitio rechaza el navegador (intento $attempt): $url",
                 )
+                // Lo que ve el servidor depende de como se mezclan las Client
+                // Hints del motor con las que se declaran a mano, asi que se
+                // prueban las tres combinaciones.
+                SoloLatinoWeb.nextClientHintsProfile()
             } catch (error: SoloLatinoBlockedException) {
                 lastError = error
                 Log.w(

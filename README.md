@@ -53,8 +53,8 @@ Las 14 extensiones:
 
 ## 2. Estado actual por proveedor
 
-Estado **a 14/12/2026**, con la última ejecución de `node tools/verify.mjs`
-(93/93 correctas, 2 omitidas).
+Estado **a 15/12/2026**, con la última ejecución de `node tools/verify.mjs`
+(110/110 correctas, 12 omitidas por Cloudflare o por red bloqueada).
 
 | Proveedor | Catálogo | Búsqueda | Ficha | Reproducción verificada | Cómo llega el vídeo |
 |---|---|---|---|---|---|
@@ -71,6 +71,42 @@ Estado **a 14/12/2026**, con la última ejecución de `node tools/verify.mjs`
 | SeriesLan | ✅ 197 series | ✅ | ✅ 15 Epis. | ✅ **HLS 852×480** | `/api/rest/v1/episodes` → `player.serieslan.live` → vimeos con JWT |
 | HDFull | ⚠️ requiere cuenta | ⚠️ | ⚠️ | ⚠️ no verificable sin credenciales | login → cookie `PHPSESSID` → tabla de servidores |
 | DlnaCaster / TimeFix | — | — | — | — | utilidades, sin contenido remoto |
+
+### SoloLatino: el WebView y las Client Hints
+
+Cloudflare no deja pasar al cliente HTTP de `sololatino.net` (403 por la
+huella TLS), así que el proveedor carga las páginas en un **WebView real** y
+pide el HTML desde dentro de la página con `fetch()`. El problema de ese
+WebView es otro: el sitio tiene su propia comprobación y responde con una
+página propia —*"Navegador no compatible detectado"* y la insignia
+*"App no autorizada"*— cuando el User-Agent y las Client Hints no cuadran.
+
+Comprobado en el **moto g52** (Android 12, Chrome 158.0.8127.125, WebView
+158.0.8127.92):
+
+- **Chrome real** en ese mismo móvil carga `/buscar?q=crimen` con 75
+  resultados.
+- El **WebView de CloudStream** recibe la página de rechazo, y tampoco lo
+  esquiva cambiando a un user-agent de escritorio.
+- El WebView no trae `androidx.webkit` (la app de CloudStream no lo
+  incluye), así que **`WebSettingsCompat.setUserAgentMetadata()` no está
+  disponible**: las Client Hints no se pueden ajustar con la API oficial.
+  Como mucho se pueden **añadir cabeceras a la navegación** con
+  `loadUrl(url, headers)`; el resto de peticiones (las de `fetch()`) no
+  admiten cabeceras `Sec-*` porque el navegador las descarta.
+
+Por eso desde la v69 el proveedor **prueba tres perfiles** de Client Hints y
+va cambiando de uno a otro cada vez que el sitio lo rechaza:
+
+| Perfil | Qué se manda |
+|---|---|
+| `CHROME` | Lista completa de marcas de Chrome y de versiones completas, con la versión real del WebView del dispositivo. |
+| `NATIVE` | Nada: las Client Hints las pone el motor, que siempre son coherentes entre sí, pero su lista de marcas no incluye la de Chrome. |
+| `BASIC` | Solo `Sec-CH-UA`, `Sec-CH-UA-Mobile` y `Sec-CH-UA-Platform`. |
+
+El número de versión ya no es fijo: sale de
+`WebView.getCurrentWebViewPackage()`, para que el user-agent y las Client
+Hints digan siempre lo mismo.
 
 ### Lo que está verificado y lo que no
 
@@ -92,7 +128,7 @@ Estado **a 14/12/2026**, con la última ejecución de `node tools/verify.mjs`
 | **HDFull** de punta a punta | El sitio es privado: hace falta usuario y contraseña. |
 | **ok.ru** | Su CDN (`ok6-1.vkuser.net`, URLs firmadas) no contesta desde la red de pruebas. Se registra como *info*, no como fallo, porque el servidor no es del proveedor. |
 | Algunos mirrors de **embed69** (`*.acek-cdn.com`) | Ocasionalmente inalcanzables. El verificador pasa al siguiente mirror. |
-| Reproducción **dentro de la app** | En esta iteración **no se ha usado emulador ni ADB** (decisión del propietario). La comprobación en dispositivo la hace la persona que instala la extensión. |
+| Reproducción **dentro de la app** de los proveedores que no son FlixLatam | La v68 **sí** se ha verificado con ADB en un dispositivo real (moto g52): FlixLatam abre una película y la reproduce. El resto de proveedores sigue sin comprobarse en el móvil. |
 
 ---
 
@@ -468,13 +504,13 @@ instalación de todas las extensiones a la vez.
 
 | # | Tema | Estado | Qué hacer |
 |---|---|---|---|
-| 1 | **SoloLatino** responde *"App no autorizada"* en algunos WebView | Parcial | Se declara Chrome de forma coherente en UA y Client Hints. Falta validar en un dispositivo real qué combinación exacta lo supera. |
+| 1 | **SoloLatino** responde *"App no autorizada"* en algunos WebView | En prueba (v69) | El sitio acepta a **Chrome real** del mismo móvil (75 resultados) y rechaza al WebView: la diferencia son las Client Hints. Desde la v69 el proveedor prueba tres perfiles (Chrome completo, las nativas del motor y las básicas) cada vez que el sitio lo rechaza. Falta ver cuál acepta en el dispositivo. |
 | 2 | Cloudflare bloquea el cliente HTTP de **SoloLatino** | Workaround | El proveedor usa WebView real; el verificador omite catálogo/búsqueda/ficha de ese sitio. |
 | 3 | **HDFull** sin credenciales | Bloqueado | La validación de vídeo real necesita usuario y contraseña. |
 | 4 | CDN de **ok.ru** no contesta desde la red de pruebas | Informativo | Se anota y se pasa al siguiente servidor; no invalida al proveedor. |
 | 5 | Mirrors de **embed69** (`*.acek-cdn.com`) a veces fuera de servicio | Workaround | Fallback al siguiente mirror; en la app se ofrecen todas las fuentes. |
 | 6 | API de **vidara** devuelve 429 | Resuelto | Reintentos con espera creciente + caché de playlists. |
-| 7 | Verificación **en dispositivo** | Hecho (v68) | Comprobado con ADB en un **moto g52** con **CloudStream 4.9.1**: así se localizó el bug del port Kotlin (`No group 1`) que la suite de Node no veía. |
+| 7 | Verificación **en dispositivo** | Hecho (v68) | Comprobado con ADB en un **moto g52** con **CloudStream 4.9.1**: así se localizó el bug del port Kotlin (`No group 1`) que la suite de Node no veía. Con la v68 ya instalada, FlixLatam resuelve el HLS y **la película se reproduce** en el móvil. |
 | 8 | **HLS directo** en hosters que solo dan MP4 | Documentado | Se acepta medio directo con `Range`; no se puede exigir HLS ahí. |
 | 9 | Cloudflare bloquea la IP del **runner de GitHub** (`flixcorn.net` entre otros) | Workaround | El verificador omite el proveedor con el motivo; si se omite más de un tercio de los proveedores, la suite falla. |
 
@@ -484,17 +520,15 @@ instalación de todas las extensiones a la vez.
 
 ### Pendiente inmediato
 
-1. **Probar la última versión publicada en un dispositivo real**: añadir el repositorio
-   `https://raw.githubusercontent.com/Anonimo-00/MiPlugin/builds/repo.json` en
-   CloudStream → *Ajustes → Extensiones → Añadir repositorio*, instalar las 14
-   extensiones y comprobar catálogo, búsqueda, ficha y reproducción de al menos
-   un título por proveedor. Revisar `logcat` en busca de `ApiError`,
+1. **Probar el resto de proveedores en el dispositivo real**: la v68 ya está
+   instalada (las 14 extensiones cargan `version=68`) y **FlixLatam reproduce**:
+   la película *"El día del crimen"* se abre y el vídeo avanza. Queda repetir la
+   comprobación (catálogo, búsqueda, ficha y reproducción) con los otros
+   proveedores, revisando `logcat` en busca de `ApiError`,
    `DigestException`, `Mismatched digest` o `No se obtuvo ningun enlace`.
-   *La v68 (el arreglo del port Kotlin) queda por confirmar en el dispositivo:
-   la comprobación con ADB de la v67 fue la que destapó el fallo.*
-2. **Cerrar el punto 1 de la tabla de bloqueos**: encontrar la combinación
-   UA/Client Hints que hace que SoloLatino deje de responder *"App no
-   autorizada"*.
+2. **Cerrar el punto 1 de la tabla de bloqueos**: la v69 prueba tres perfiles de
+   Client Hints cada vez que SoloLatino rechaza al navegador; falta ver en el
+   móvil cuál de ellos pasa y dejar el bueno como el que se usa siempre.
 3. **Validar HDFull** con credenciales de prueba.
 
 ### Backlog técnico
