@@ -1110,7 +1110,7 @@ async function verifyFlixLatam() {
   // sus servidores.
   const movieUrls = [...new Set(
     [...cat.text.matchAll(/href=["'](https:\/\/flixlatam\.com\/pelicula\/[^"'#?]+\/?)/gi)].map((m) => m[1]),
-  )].slice(0, 6);
+  )].slice(0, 12);
   let movieHls = null;
   let playerSeen = false;
   for (const movieUrl of movieUrls) {
