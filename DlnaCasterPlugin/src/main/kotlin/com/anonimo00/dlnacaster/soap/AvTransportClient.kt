@@ -1,4 +1,4 @@
-package com.anonimo00.dlnacaster.soap
+﻿package com.anonimo00.dlnacaster.soap
 
 import android.util.Log
 import com.anonimo00.dlnacaster.upnp.UpnpDevice
@@ -310,8 +310,8 @@ object AvTransportClient {
      * el camino de la URL. Esta funcion codifica todo lo que no sea
      * alfanumerico o uno de los caracteres seguros: `- . ~ ! $ & ' ( ) * + , ; = : @`.
      *
-     * @param url url completa (ej. http://192.168.1.41:40731/m1/Temporada_1_Episodio_1_-_Episodio_1.mp4)
-     * @return url con el camino codificado (ej. http://192.168.1.41:40731/m1/Temporada%5F1%5FEpisodio%5F1%5F-%5FEpisodio%5F1.mp4)
+     * @param url url completa (ej. http://servidor-local:puerto/ruta/video.mp4)
+     * @return url con el camino codificado (ej. http://servidor-local:puerto/ruta/video%5F1.mp4)
      */
     private fun encodeUrlForUpnp(url: String): String {
         val uri = java.net.URI(url)
@@ -340,3 +340,4 @@ object AvTransportClient {
         }
     }
 }
+
