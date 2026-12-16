@@ -1,6 +1,7 @@
 ﻿package com.anonimo00.flixlatam
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
+import com.anonimo00.shared.LinkFilter
 import com.anonimo00.shared.SearchHelper
 import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.HomePageResponse
@@ -195,12 +196,23 @@ class FlixLatamProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit,
     ): Boolean {
         val links = FlixLatamPlayer.resolve(data)
+        // Para la descarga, conviene probar primero los enlaces de extractor
+        // externo (VIDEO, p. ej. Voe MP4 directo) antes que los HLS ya
+        // resueltos (M3U8): un playlist HLS puede estar vacio o sin
+        // segmentos .ts y la descarga se cancela sin probar el siguiente
+        // servidor, mientras un MP4 directo se descarga sin problemas.
+        val ordered = LinkFilter.prioritize(
+            links,
+            nameOf = { it.name },
+            urlOf = { it.url },
+            preferMp4ForDownload = true,
+        )
         var emitted = 0
         val linkCallback: (ExtractorLink) -> Unit = { link ->
             emitted++
             callback(link)
         }
-        for (link in links) {
+        for (link in ordered) {
             if (link.direct) {
                 // El dominio rotado ya se ha resuelto hasta el HLS. Se entrega
                 // directamente, con el Referer y el user-agent que pide el CDN.
