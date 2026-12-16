@@ -42,6 +42,19 @@ object Embed69 {
     private val SALT_REGEX = Regex("""LINK_SALT\s*=\s*'([^']+)'""")
     private val ANUBIS_REGEX = Regex("""<script id="anubis_challenge"[^>]*>([\s\S]*?)</script>""")
 
+    /**
+     * Items de la lista de servidores del formato nuevo.
+     *
+     * El reproductor publica los servidores en
+     * `<li data-url="..." data-lang="0">`: el grupo 1 son los atributos y el
+     * grupo 2 el contenido (donde va el nombre del servidor).
+     */
+    private val SERVER_ITEM_REGEX = Regex("""<li\b([^>]*)>([\s\S]*?)</li>""", RegexOption.IGNORE_CASE)
+    private val DATA_URL_REGEX = Regex("""data-url="([^"]+)"""", RegexOption.IGNORE_CASE)
+    private val DATA_LANG_REGEX = Regex("""data-lang="([^"]*)"""", RegexOption.IGNORE_CASE)
+    private val DOWNLOAD_REGEX = Regex("""data-download""", RegexOption.IGNORE_CASE)
+    private val SERVER_LABEL_REGEX = Regex("""<span[^>]*>([^<]*)</span>""", RegexOption.IGNORE_CASE)
+
     /** Nombre legible de cada servidor. */
     private val SERVER_NAMES = mapOf(
         "voe" to "Voe",
@@ -70,7 +83,10 @@ object Embed69 {
     ): List<EmbedLink> {
         val page = fetch(url, referer)
         val html = page.text
-        val rawData = DATA_LINK_REGEX.find(html)?.groupValues?.get(1) ?: return emptyList()
+        val rawData = DATA_LINK_REGEX.find(html)?.groupValues?.get(1)
+        // Formato nuevo: la pagina publica los servidores en una lista
+        // `<li data-url="...">` en vez del array cifrado `dataLink`.
+        if (rawData == null) return parseServerList(html, url, fixHosts)
         val challenge = CHALLENGE_REGEX.find(html)?.groupValues?.get(1) ?: return emptyList()
         val salt = SALT_REGEX.find(html)?.groupValues?.get(1) ?: return emptyList()
 
@@ -96,6 +112,66 @@ object Embed69 {
             }
         }
         return links.values.toList()
+    }
+
+    /**
+     * Lee los servidores del formato nuevo del reproductor.
+     *
+     * En este formato la pagina no lleva el array `dataLink` cifrado, sino
+     * una lista con un `<li>` por servidor:
+     *
+     * ```
+     * <li data-url="https://doodstream.com/e/abc" data-lang="0">
+     *   <img ...><span>dood</span><p>Stream HD</p>
+     * </li>
+     * ```
+     *
+     * `data-lang="0"` es Latino y `data-lang="2"` Subtitulado. Los
+     * elementos con `data-download="1"` son descargas, no reproductores, y
+     * se descartan.
+     *
+     * @param html pagina del reproductor.
+     * @param playerUrl url del reproductor (se usa como referer).
+     * @param fixHosts cambia los dominios rotados por los conocidos.
+     */
+    fun parseServerList(
+        html: String,
+        playerUrl: String,
+        fixHosts: Boolean = false,
+    ): List<EmbedLink> {
+        val links = LinkedHashMap<String, EmbedLink>()
+        for (match in SERVER_ITEM_REGEX.findAll(html)) {
+            val attributes = match.groupValues[1]
+            val body = match.groupValues[2]
+            val raw = DATA_URL_REGEX.find(attributes)?.groupValues?.get(1) ?: continue
+            if (!raw.startsWith("http")) continue
+            // Las descargas (1fichier) no son reproductores de video.
+            if (DOWNLOAD_REGEX.containsMatchIn(attributes)) continue
+            val language = when (DATA_LANG_REGEX.find(attributes)?.groupValues?.get(1)) {
+                "2" -> "SUB"
+                else -> "LAT"
+            }
+            val label = SERVER_LABEL_REGEX.find(body)?.groupValues?.get(1)?.trim().orEmpty()
+            val target = if (fixHosts) fixHost(raw) else raw
+            val name = serverName(label, raw)
+            links.putIfAbsent(target, EmbedLink("$language [$name]", target, playerUrl))
+        }
+        return links.values.toList()
+    }
+
+    /**
+     * Nombre legible de un servidor.
+     *
+     * Se usa el nombre que publica la pagina (`<span>`) y, si no se
+     * reconoce, el del dominio.
+     */
+    private fun serverName(label: String, url: String): String {
+        val key = label.trim().lowercase()
+        if (key.isNotBlank()) SERVER_NAMES[key]?.let { return it }
+        val host = url.substringAfter("://").substringBefore("/").lowercase()
+        val first = host.substringBefore(".").substringBefore("?")
+        SERVER_NAMES[first]?.let { return it }
+        return if (first.isBlank()) "Server" else first.replaceFirstChar { it.uppercase() }
     }
 
     /** Descifra un enlace AES-256-CBC (IV = primeros 16 bytes del base64). */

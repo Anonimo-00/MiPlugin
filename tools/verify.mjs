@@ -1139,6 +1139,20 @@ async function verifyFlixLatam() {
   playerSeen
     ? ok("ficha: reproductor encontrado")
     : fail("ficha: sin reproductor en el catalogo");
+
+  // El reproductor tiene dos formatos: unas peliculas publican los servidores
+  // en el array `dataLink` cifrado y otras (series y animes) en una lista
+  // `<li data-url="...">`. Cuando solo se sabia leer el primero, esas
+  // peliculas terminaban con "Enlaces no encontrados" en la app.
+  const listPlayer = "https://embed69.org/f/tt13424422";
+  const list = await embed69Links(listPlayer, `${BASE}/pelicula/`, false);
+  if (list.format === "lista") {
+    list.links.length
+      ? ok(`embed69 (formato nuevo): ${list.links.length} servidores en la lista`)
+      : fail("embed69 (formato nuevo): sin servidores en la lista");
+  } else {
+    info("embed69: el reproductor ha vuelto al formato dataLink");
+  }
   movieHls
     ? ok("ficha: reproduccion verificada")
     : fail("ficha: ninguna pelicula del catalogo entrego una playlist reproducible");
@@ -1912,9 +1926,12 @@ function solveAnubis(randomData, difficulty) {
 async function embed69Links(url, referer, normalizeHosts = true) {
   const { html, anubis } = await fetchEmbed69(url, referer);
   const rawData = html.match(/let dataLink\s*=\s*(\[[\s\S]*?\]);/)?.[1];
+  // Formato nuevo: los servidores van en una lista `<li data-url="...">`
+  // en vez del array `dataLink` cifrado (series y animes).
+  if (!rawData) return { links: embed69ListLinks(html, normalizeHosts), anubis, format: "lista" };
   const challenge = html.match(/LINK_CHALLENGE\s*=\s*'([^']+)'/)?.[1];
   const salt = html.match(/LINK_SALT\s*=\s*'([^']+)'/)?.[1];
-  if (!rawData || !challenge || !salt) return { links: [], anubis };
+  if (!challenge || !salt) return { links: [], anubis, format: "dataLink" };
   const key = crypto.createHash("sha256").update(challenge + salt, "utf8").digest();
   const links = [];
   for (const file of JSON.parse(rawData)) {
@@ -1930,7 +1947,40 @@ async function embed69Links(url, referer, normalizeHosts = true) {
       } catch {}
     }
   }
-  return { links, anubis };
+  return { links, anubis, format: "dataLink" };
+}
+
+/**
+ * Lee los servidores del formato nuevo del reproductor.
+ *
+ * En este formato la pagina no lleva el array `dataLink` cifrado, sino una
+ * lista con un `<li>` por servidor:
+ *
+ * `<li data-url="https://doodstream.com/e/abc" data-lang="0">`
+ *
+ * `data-lang="0"` es Latino y `data-lang="2"` Subtitulado. Los elementos
+ * con `data-download="1"` son descargas, no reproductores, y se descartan.
+ */
+function embed69ListLinks(html, normalizeHosts = true) {
+  const links = [];
+  const seen = new Set();
+  for (const match of html.matchAll(/<li\b([^>]*)>([\s\S]*?)<\/li>/gi)) {
+    const attributes = match[1];
+    const body = match[2];
+    const raw = attributes.match(/data-url="([^"]+)"/i)?.[1];
+    if (!raw || !raw.startsWith("http")) continue;
+    if (/data-download/i.test(attributes)) continue;
+    const language = attributes.match(/data-lang="([^"]*)"/i)?.[1] === "2" ? "SUB" : "LAT";
+    const label = body.match(/<span[^>]*>([^<]*)<\/span>/i)?.[1]?.trim() || "";
+    const target = normalizeHosts ? fixHost(raw) : raw;
+    if (seen.has(target)) continue;
+    seen.add(target);
+    links.push({
+      name: `${language}/${label || new URL(target).hostname}`,
+      url: target,
+    });
+  }
+  return links;
 }
 
 /** Resuelve el reto pg_challenge de vimeos y devuelve datos + credencial HLS. */
