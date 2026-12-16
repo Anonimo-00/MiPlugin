@@ -68,5 +68,5 @@ internal object LinkFilter {
 
     /** 0 = MP4 directo o Voe (si se pide priorizar para descarga), 1 = cualquier otro. */
     private fun mp4Rank(name: String, url: String, preferMp4: Boolean): Int =
-        if (preferMp4 && (url.endsWith(".mp4", ignoreCase = true) || name.contains("voe", ignoreCase = true))) 0 else 1
+        if (preferMp4 && (url.contains(".mp4", ignoreCase = true) || name.contains("voe", ignoreCase = true))) 0 else 1
 }
