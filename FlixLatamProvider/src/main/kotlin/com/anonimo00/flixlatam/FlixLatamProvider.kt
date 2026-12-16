@@ -207,7 +207,21 @@ class FlixLatamProvider : MainAPI() {
         // externos como antes.
         val directLinks = links.filter { it.direct }
         val externalLinks = links.filter { !it.direct }
-        val linksToEmit = if (directLinks.isNotEmpty()) directLinks else externalLinks
+        val linksToEmit = when {
+            directLinks.isNotEmpty() -> directLinks
+            externalLinks.isNotEmpty() -> {
+                // Cuando no hay enlaces direct, entregar solo el mejor enlace
+                // externo (MP4 directo de Voe primero). Los extractores
+                // externos se ejecutan en paralelo en CloudStream: si
+                // entregamos varios, el primero que responde (p. ej.
+                // Streamwish con un playlist HLS sin segmentos .ts) cancela
+                // la descarga antes de probar el MP4 directo de Voe.
+                externalLinks.sortedWith(
+                    compareBy({ !it.url.endsWith(".mp4", ignoreCase = true) }, { it.name }),
+                ).take(1)
+            }
+            else -> emptyList()
+        }
         val ordered = LinkFilter.prioritize(
             linksToEmit,
             nameOf = { it.name },
@@ -291,3 +305,4 @@ internal data class SchemaData(
     val genre: List<String> = emptyList(),
     val rating: Double? = null,
 )
+
