@@ -1,4 +1,4 @@
-package com.anonimo00.dlnacaster.soap
+﻿package com.anonimo00.dlnacaster.soap
 
 import android.util.Log
 import com.anonimo00.dlnacaster.upnp.UpnpDevice
@@ -104,11 +104,15 @@ object AvTransportClient {
         subtitleUrl: String? = null,
         mimeType: String = "video/mp4",
     ): Result {
-        val didl = didlLite(mediaUrl, title, subtitleUrl, mimeType)
+        // Codificar la URL para UPnP: los televisores Samsung Tizen OS
+        // rechazan con error 402 si la URL contiene caracteres como
+        // guion bajo, espacios u otros no RFC-3986 en el camino.
+        val encodedUrl = encodeUrlForUpnp(mediaUrl)
+        val didl = didlLite(encodedUrl, title, subtitleUrl, mimeType)
         val body = envelope(
             "SetAVTransportURI",
             "<InstanceID>0</InstanceID>" +
-                "<CurrentURI>${escape(mediaUrl)}</CurrentURI>" +
+                "<CurrentURI>${escape(encodedUrl)}</CurrentURI>" +
                 "<CurrentURIMetaData>${escape(didl)}</CurrentURIMetaData>",
         )
         return send(device, "SetAVTransportURI", body)
@@ -297,4 +301,43 @@ object AvTransportClient {
             .replace(quote.toString(), "$amp" + "quot;")
             .replace("'", "$amp" + "apos;")
     }
+
+    /**
+     * Codifica el camino de una URL para UPnP.
+     *
+     * Los televisores Samsung Tizen OS rechazan con error 402 si la URL
+     * contiene caracteres como guion bajo, espacios u otros no comunes en
+     * el camino de la URL. Esta funcion codifica todo lo que no sea
+     * alfanumerico o uno de los caracteres seguros: `- . ~ ! $ & ' ( ) * + , ; = : @`.
+     *
+     * @param url url completa (ej. http://servidor-local:puerto/ruta/video.mp4)
+     * @return url con el camino codificado (ej. http://servidor-local:puerto/ruta/video%5F1.mp4)
+     */
+    private fun encodeUrlForUpnp(url: String): String {
+        val uri = java.net.URI(url)
+        val scheme = uri.scheme
+        val authority = uri.authority
+        val path = uri.path
+        val query = uri.query
+        val fragment = uri.fragment
+
+        val encodedPath = path.map { c ->
+            when {
+                c.isLetterOrDigit() -> c.toString()
+                c in "-_.~!&\'()*+,;=:@/" -> c.toString()
+                else -> "%${c.code.toString(16).uppercase()}"
+            }
+        }.joinToString("")
+
+        return buildString {
+            append(scheme).append("://").append(authority).append(encodedPath)
+            if (query.isNotEmpty()) {
+                append("?").append(query)
+            }
+            if (fragment.isNotEmpty()) {
+                append("#").append(fragment)
+            }
+        }
+    }
 }
+
