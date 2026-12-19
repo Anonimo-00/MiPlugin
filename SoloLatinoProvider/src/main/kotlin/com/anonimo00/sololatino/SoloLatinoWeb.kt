@@ -125,7 +125,7 @@ internal object SoloLatinoWeb {
      * con ocho peticiones seguidas ya lo hacia. Separando las peticiones el
      * ritmo parece el de una persona.
      */
-    private const val MIN_GAP_MS = 2_000L
+    private const val MIN_GAP_MS = 500L
 
     /** Momento de la ultima peticion hecha al sitio. */
     private var lastRequestAt = 0L
@@ -141,16 +141,18 @@ internal object SoloLatinoWeb {
      * Maximo de peticiones por ventana.
      *
      * El sitio responde "App no autorizada" a quien le hace muchas
-     * peticiones seguidas: con ocho ya lo hacia. Se queda en seis para no
-     * llegar al limite.
+     * peticiones seguidas: con ocho ya lo hace. Se sube a ocho para que
+     * las cuatro categorias de la portada y las peticiones de las fichas
+     * no se serialicen tanto, pero se deja margen para no llegar al
+     * bloqueo.
      */
-    private const val MAX_REQUESTS = 6
+    private const val MAX_REQUESTS = 8
 
     /** Ventana del cupo, en milisegundos. */
-    private const val WINDOW_MS = 90_000L
+    private const val WINDOW_MS = 60_000L
 
     /** Espera maxima a que se libere el cupo. */
-    private const val QUOTA_WAIT_MS = 45_000L
+    private const val QUOTA_WAIT_MS = 20_000L
 
     /**
      * Espera a que haya hueco en el cupo de peticiones.
@@ -316,7 +318,6 @@ internal object SoloLatinoWeb {
             DEFAULT_WEBVIEW_VERSION
         }
 
-    /** Client Hints de Chrome, completas y coherentes entre si. */
     /**
      * Client Hints de Chrome real en Android (las que envía Chrome y que el
      * sitio acepta). El WebView de Android no las mide igual que Chrome, así
