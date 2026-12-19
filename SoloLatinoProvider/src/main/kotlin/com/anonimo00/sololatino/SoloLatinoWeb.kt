@@ -125,7 +125,7 @@ internal object SoloLatinoWeb {
      * con ocho peticiones seguidas ya lo hacia. Separando las peticiones el
      * ritmo parece el de una persona.
      */
-    private const val MIN_GAP_MS = 500L
+    private const val MIN_GAP_MS = 2_000L
 
     /** Momento de la ultima peticion hecha al sitio. */
     private var lastRequestAt = 0L
@@ -141,18 +141,16 @@ internal object SoloLatinoWeb {
      * Maximo de peticiones por ventana.
      *
      * El sitio responde "App no autorizada" a quien le hace muchas
-     * peticiones seguidas: con ocho ya lo hace. Se sube a ocho para que
-     * las cuatro categorias de la portada y las peticiones de las fichas
-     * no se serialicen tanto, pero se deja margen para no llegar al
-     * bloqueo.
+     * peticiones seguidas: con ocho ya lo hacia. Se queda en seis para no
+     * llegar al limite.
      */
-    private const val MAX_REQUESTS = 8
+    private const val MAX_REQUESTS = 6
 
     /** Ventana del cupo, en milisegundos. */
-    private const val WINDOW_MS = 60_000L
+    private const val WINDOW_MS = 90_000L
 
     /** Espera maxima a que se libere el cupo. */
-    private const val QUOTA_WAIT_MS = 20_000L
+    private const val QUOTA_WAIT_MS = 45_000L
 
     /**
      * Espera a que haya hueco en el cupo de peticiones.
@@ -318,6 +316,7 @@ internal object SoloLatinoWeb {
             DEFAULT_WEBVIEW_VERSION
         }
 
+    /** Client Hints de Chrome, completas y coherentes entre si. */
     /**
      * Client Hints de Chrome real en Android (las que envía Chrome y que el
      * sitio acepta). El WebView de Android no las mide igual que Chrome, así
@@ -380,12 +379,6 @@ internal object SoloLatinoWeb {
         clientHintsProfile = next
         Log.w(TAG, "Se prueban otros Client Hints: $next")
         return true
-    }
-
-    /** Vuelve al primer perfil de Client Hints (Chrome real). */
-    internal fun resetClientHintsProfile() {
-        clientHintsProfile = ClientHintsProfile.CHROME
-        Log.w(TAG, "Client Hints resetados a CHROME")
     }
 
     /** Chrome de escritorio, para cuando el sitio no acepta el del movil. */
@@ -1125,8 +1118,7 @@ internal class SoloLatinoBrowser internal constructor() {
         // ataque.
         SoloLatinoWeb.waitQuota()
         var lastError: Throwable? = null
-        var attempt = 1
-        while (attempt <= MAX_ATTEMPTS) {
+        for (attempt in 1..MAX_ATTEMPTS) {
             try {
                 return loadPage(url, waitSelector)
             } catch (error: SoloLatinoBrowserRejectedException) {
@@ -1152,14 +1144,9 @@ internal class SoloLatinoBrowser internal constructor() {
                 // El sitio lleva la cuenta por sesion (las cookies): con una
                 // sesion nueva vuelve a servir las paginas.
                 SoloLatinoWeb.resetSession()
-                attempt++
-            } else if (SoloLatinoWeb.useNextUserAgent()) {
-                // Cambiado el user-agent: se reinician los intentos con el
-                // nuevo user-agent y el primer perfil de Client Hints.
-                SoloLatinoWeb.resetClientHintsProfile()
-                attempt = 1
             } else {
-                break
+                // Ya no queda otra espera: se prueba con otro user-agent.
+                SoloLatinoWeb.useNextUserAgent()
             }
         }
         throw lastError ?: SoloLatinoBlockedException("No se pudo cargar $url")
