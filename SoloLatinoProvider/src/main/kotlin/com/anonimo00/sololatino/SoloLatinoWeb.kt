@@ -317,17 +317,22 @@ internal object SoloLatinoWeb {
         }
 
     /** Client Hints de Chrome, completas y coherentes entre si. */
+    /**
+     * Client Hints de Chrome real en Android (las que envía Chrome y que el
+     * sitio acepta). El WebView de Android no las mide igual que Chrome, así
+     * que se declaran a mano para que el servidor vea el mismo navegador que
+     * el user-agent: Chrome primero, `Not/A)Brand` (no `Not.A/Brand`) y sin
+     * las cabeceras de versión completa que Chrome real no envía aquí.
+     *
+     * Con el perfil anterior (`Not.A/Brand` + `Sec-CH-UA-Full-Version-List`)
+     * el sitio respondía "Navegador no compatible detectado" en el buscador
+     * y en otras rutas, aunque la portada sí cargaba.
+     */
     private fun chromeClientHints(): Map<String, String> {
-        val full = webViewVersion()
-        val major = full.substringBefore(".")
+        val major = webViewVersion().substringBefore(".")
         return mapOf(
             "Sec-CH-UA" to
-                "\"Chromium\";v=\"$major\", \"Not.A/Brand\";v=\"24\", " +
-                "\"Google Chrome\";v=\"$major\"",
-            "Sec-CH-UA-Full-Version-List" to
-                "\"Chromium\";v=\"$full\", \"Not.A/Brand\";v=\"24.0.0.0\", " +
-                "\"Google Chrome\";v=\"$full\"",
-            "Sec-CH-UA-Full-Version" to "\"$full\"",
+                "\"Google Chrome\";v=\"$major\", \"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"$major\"",
             "Sec-CH-UA-Mobile" to "?1",
             "Sec-CH-UA-Platform" to "\"Android\"",
         )
