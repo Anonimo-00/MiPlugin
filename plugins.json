@@ -1,30 +1,10 @@
 [
     {
-        "iconUrl": "https://www.veranime.ninja/wp-content/uploads/2026/03/cropped-cropped-485dd3a5-d9ff-4223-a66c-26688335c706-scaled-1-1-192x192.png",
-        "fileHash": "sha256-0f117d7b610a92faddd1bb0970e90721f6aa3da4d3bc2443430f0aa500aec375",
-        "apiVersion": 1,
-        "repositoryUrl": "https://github.com/Anonimo-00/MiPlugin",
-        "fileSize": 111780,
-        "status": 1,
-        "language": "es",
-        "authors": [
-            "Anonimo-00"
-        ],
-        "tvTypes": [
-            "Anime"
-        ],
-        "version": 76,
-        "internalName": "AnimeOnlineProvider",
-        "description": "Animes en espanol latino desde veranime.ninja y animeonline.one",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/82ebb1ebb36828d92b102683cb53f51494d46987/AnimeOnlineProvider.cs3",
-        "name": "AnimeOnlineProvider"
-    },
-    {
         "iconUrl": "https://cinecalidad.org/wp-content/uploads/2026/10/cropped-Sin-titu2lo-3-300x300.png",
-        "fileHash": "sha256-cdb9c983a8c7b48642d0516efa35f2f9d978b5a1174bec2961789e5391857181",
+        "fileHash": "sha256-9585dcec52b69512d78fcf921d1e38191cc0a7e06a3dabed516d5c927037a459",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/Anonimo-00/MiPlugin",
-        "fileSize": 71946,
+        "fileSize": 82054,
         "status": 1,
         "language": "es",
         "authors": [
@@ -35,34 +15,34 @@
             "TvSeries",
             "Anime"
         ],
-        "version": 76,
+        "version": 77,
         "internalName": "CinecalidadProvider",
         "description": "Peliculas, series y animes en espanol latino desde cinecalidad.org",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/82ebb1ebb36828d92b102683cb53f51494d46987/CinecalidadProvider.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/fd65582a49b3a0a3724f493f4fa1403542dd2218/CinecalidadProvider.cs3",
         "name": "CinecalidadProvider"
     },
     {
-        "fileHash": "sha256-7b208e2bcbe096c6370a8a4e1470f1d8e38ef85e86475e5405de5b67bdcbb4a9",
+        "fileHash": "sha256-6167f4cdfca9f12547e747638560cdf4f41eaf66a430c5a1dbdee8c82a013065",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/Anonimo-00/MiPlugin",
-        "fileSize": 84415,
+        "fileSize": 96869,
         "status": 1,
         "language": "es",
         "authors": [
             "Anonimo-00"
         ],
-        "version": 76,
+        "version": 77,
         "internalName": "DlnaCasterPlugin",
         "description": "Transmite las descargas a televisores DLNA/UPnP de la red local",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/82ebb1ebb36828d92b102683cb53f51494d46987/DlnaCasterPlugin.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/fd65582a49b3a0a3724f493f4fa1403542dd2218/DlnaCasterPlugin.cs3",
         "name": "DlnaCasterPlugin"
     },
     {
         "iconUrl": "https://www.flixcorn.net/favicon.ico",
-        "fileHash": "sha256-31595674004b261263484326583f9478766efe9768700a715d73f9576c90c8e2",
+        "fileHash": "sha256-e0d64ed9afec79c4584e0e12b69aa51af1150c2c9f6c59c177ff743a4b7d5d3f",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/Anonimo-00/MiPlugin",
-        "fileSize": 86271,
+        "fileSize": 95291,
         "status": 1,
         "language": "es",
         "authors": [
@@ -72,18 +52,18 @@
             "TvSeries",
             "Anime"
         ],
-        "version": 76,
+        "version": 77,
         "internalName": "FlixCornProvider",
         "description": "Series y animes en espanol latino desde flixcorn.net",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/82ebb1ebb36828d92b102683cb53f51494d46987/FlixCornProvider.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/fd65582a49b3a0a3724f493f4fa1403542dd2218/FlixCornProvider.cs3",
         "name": "FlixCornProvider"
     },
     {
         "iconUrl": "https://flixlatam.com/themes/dooplay/assets/img/favicon.png",
-        "fileHash": "sha256-caaf4f9797bf76ef437d995b1c288a45d145979f808ae8592f3767a78de37f23",
+        "fileHash": "sha256-a1a87b664f75f64f29a3b74b7ee5aeaaa47e195e564da2b0b9ad9f167159d5ba",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/Anonimo-00/MiPlugin",
-        "fileSize": 88772,
+        "fileSize": 98851,
         "status": 1,
         "language": "es",
         "authors": [
@@ -94,18 +74,18 @@
             "TvSeries",
             "Anime"
         ],
-        "version": 76,
+        "version": 77,
         "internalName": "FlixLatamProvider",
         "description": "Peliculas, series y animes en espanol latino desde flixlatam.com",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/82ebb1ebb36828d92b102683cb53f51494d46987/FlixLatamProvider.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/fd65582a49b3a0a3724f493f4fa1403542dd2218/FlixLatamProvider.cs3",
         "name": "FlixLatamProvider"
     },
     {
         "iconUrl": "https://gnula.la/wp-content/uploads/2026/09/cropped-descarga.webp",
-        "fileHash": "sha256-dd2f95a1994149ce87c5a931957d0e1dc4968990820e74464fa325c302c2a27c",
+        "fileHash": "sha256-1bcb9c93cdec59bf8dca8375bf66fa65dbb1ab2f26753245d01e85e7550099e0",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/Anonimo-00/MiPlugin",
-        "fileSize": 71898,
+        "fileSize": 82072,
         "status": 1,
         "language": "es",
         "authors": [
@@ -116,18 +96,18 @@
             "TvSeries",
             "Anime"
         ],
-        "version": 76,
+        "version": 77,
         "internalName": "GnulaProvider",
         "description": "Peliculas, series y animes en espanol latino desde gnula.la",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/82ebb1ebb36828d92b102683cb53f51494d46987/GnulaProvider.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/fd65582a49b3a0a3724f493f4fa1403542dd2218/GnulaProvider.cs3",
         "name": "GnulaProvider"
     },
     {
         "iconUrl": "https://hdfullcdn.cc/favicon.ico",
-        "fileHash": "sha256-4536314def0e034083f2b48114c284735dfbc943dea81cc9c1893829b4511711",
+        "fileHash": "sha256-2c5f3bb57668886f0b486085a5e9dbb468da5adcc5c6698bfbc55254070dc571",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/Anonimo-00/MiPlugin",
-        "fileSize": 102792,
+        "fileSize": 142636,
         "status": 1,
         "language": "es",
         "authors": [
@@ -137,18 +117,18 @@
             "Movie",
             "TvSeries"
         ],
-        "version": 76,
+        "version": 77,
         "internalName": "HdfullProvider",
         "description": "Peliculas y series en espanol latino desde hdfull.org (necesita cuenta)",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/82ebb1ebb36828d92b102683cb53f51494d46987/HdfullProvider.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/fd65582a49b3a0a3724f493f4fa1403542dd2218/HdfullProvider.cs3",
         "name": "HdfullProvider"
     },
     {
         "iconUrl": "https://latanime.org/favicon.ico",
-        "fileHash": "sha256-54957ea267b1c30a92953f0aedcac430023f51ab2c4faf0a108a0e04e36684e8",
+        "fileHash": "sha256-9778955928919844fb2199959d609bb92f5cf7a77302aacc253e00f99aec3d4d",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/Anonimo-00/MiPlugin",
-        "fileSize": 81324,
+        "fileSize": 91190,
         "status": 1,
         "language": "es",
         "authors": [
@@ -157,18 +137,18 @@
         "tvTypes": [
             "Anime"
         ],
-        "version": 76,
+        "version": 77,
         "internalName": "LatanimeProvider",
         "description": "Animes en espanol latino desde latanime.org",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/82ebb1ebb36828d92b102683cb53f51494d46987/LatanimeProvider.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/fd65582a49b3a0a3724f493f4fa1403542dd2218/LatanimeProvider.cs3",
         "name": "LatanimeProvider"
     },
     {
         "iconUrl": "https://s.pelisplushd1.ws/plusdes/static/favicon/apple-touch-icon.png?v=3",
-        "fileHash": "sha256-06de9960814134db5a4c5d56c35fdf5bc442f1a4efe189911ab4217295a4f62f",
+        "fileHash": "sha256-7395f12458084b4288825400322beea7c26e952c5f5021d95a0402701517bd6f",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/Anonimo-00/MiPlugin",
-        "fileSize": 91278,
+        "fileSize": 98707,
         "status": 1,
         "language": "es",
         "authors": [
@@ -179,18 +159,18 @@
             "TvSeries",
             "Anime"
         ],
-        "version": 76,
+        "version": 77,
         "internalName": "PelisPlusHDProvider",
         "description": "Peliculas, series y animes en espanol latino desde pelisplushd1.ws",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/82ebb1ebb36828d92b102683cb53f51494d46987/PelisPlusHDProvider.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/fd65582a49b3a0a3724f493f4fa1403542dd2218/PelisPlusHDProvider.cs3",
         "name": "PelisPlusHDProvider"
     },
     {
         "iconUrl": "https://serieslan.live/favicon.ico",
-        "fileHash": "sha256-4c83861eee6692da532a2728cac07b19ce17329702470dda2c1863e8ad600a57",
+        "fileHash": "sha256-14e01ef435406c2ede168eb94354676b6db8a5f75bf7e5f1f92fc17707d72b13",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/Anonimo-00/MiPlugin",
-        "fileSize": 83774,
+        "fileSize": 93127,
         "status": 1,
         "language": "es",
         "authors": [
@@ -200,18 +180,18 @@
             "TvSeries",
             "Anime"
         ],
-        "version": 76,
+        "version": 77,
         "internalName": "SeriesLanProvider",
         "description": "Series y animes en espanol latino desde serieslan.live",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/82ebb1ebb36828d92b102683cb53f51494d46987/SeriesLanProvider.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/fd65582a49b3a0a3724f493f4fa1403542dd2218/SeriesLanProvider.cs3",
         "name": "SeriesLanProvider"
     },
     {
         "iconUrl": "https://icons.duckduckgo.com/ip3/sololatino.net.ico",
-        "fileHash": "sha256-ca37c834d5ad9ae8b118dd86506bbc6c67a4663168eff532e49e8ad78709d2eb",
+        "fileHash": "sha256-f2b88d300780198c546f1c8ef4f2b5f3d44d1ca1aeef64802bf2f8068b3cec0f",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/Anonimo-00/MiPlugin",
-        "fileSize": 165298,
+        "fileSize": 175868,
         "status": 1,
         "language": "es",
         "authors": [
@@ -224,34 +204,34 @@
             "Cartoon",
             "AsianDrama"
         ],
-        "version": 76,
+        "version": 77,
         "internalName": "SoloLatinoProvider",
         "description": "Peliculas, series, animes y doramas en espanol latino desde sololatino.net",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/82ebb1ebb36828d92b102683cb53f51494d46987/SoloLatinoProvider.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/fd65582a49b3a0a3724f493f4fa1403542dd2218/SoloLatinoProvider.cs3",
         "name": "SoloLatinoProvider"
     },
     {
-        "fileHash": "sha256-7d20cda8a2428ff967d3a9dcd2b0bb93cab4f8cbddd84f5ce1d9ca5e5f503218",
+        "fileHash": "sha256-0ae3cad236f8870b8f331c60dafb9fa7d6242deb1e25d3f2b9564037ebb2ec18",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/Anonimo-00/MiPlugin",
-        "fileSize": 23398,
+        "fileSize": 56592,
         "status": 1,
         "language": "es",
         "authors": [
             "TuUsuario"
         ],
-        "version": 76,
+        "version": 77,
         "internalName": "TimeFixPlugin",
         "description": "Repara las descargas con la linea de tiempo rota: comprueba el indice de tiempos y lo reconstruye sin recodificar",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/82ebb1ebb36828d92b102683cb53f51494d46987/TimeFixPlugin.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/fd65582a49b3a0a3724f493f4fa1403542dd2218/TimeFixPlugin.cs3",
         "name": "TimeFixPlugin"
     },
     {
         "iconUrl": "https://ver.gnula.one/favicon.ico",
-        "fileHash": "sha256-77d4cd6483a9fbbeb87c21cc83ae0d046dab4cf89136a01f7587ca491cbdce35",
+        "fileHash": "sha256-a0bbfabd3de5006e34443b6dadec137d5d588b388b57fb67d0a7efa21f2ca49d",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/Anonimo-00/MiPlugin",
-        "fileSize": 87508,
+        "fileSize": 96255,
         "status": 1,
         "language": "es",
         "authors": [
@@ -260,18 +240,18 @@
         "tvTypes": [
             "Movie"
         ],
-        "version": 76,
+        "version": 77,
         "internalName": "VerGnulaProvider",
         "description": "Peliculas en espanol latino desde ver.gnula.one",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/82ebb1ebb36828d92b102683cb53f51494d46987/VerGnulaProvider.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/fd65582a49b3a0a3724f493f4fa1403542dd2218/VerGnulaProvider.cs3",
         "name": "VerGnulaProvider"
     },
     {
         "iconUrl": "https://verpeliculasultra.com/templates/vpu/images/logo.png",
-        "fileHash": "sha256-b507a9e9602dfed6c99a96d76335e20bd9f1019a4da670f42524c3ddf9738d04",
+        "fileHash": "sha256-506f7afe722fda3f5d5bbb83ed72ea3973dc0ccec5c994d5f415f5ac5511030c",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/Anonimo-00/MiPlugin",
-        "fileSize": 84342,
+        "fileSize": 93394,
         "status": 1,
         "language": "es",
         "authors": [
@@ -280,10 +260,10 @@
         "tvTypes": [
             "Movie"
         ],
-        "version": 76,
+        "version": 77,
         "internalName": "VerPeliculasUltraProvider",
         "description": "Peliculas en espanol latino desde verpeliculasultra.com",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/82ebb1ebb36828d92b102683cb53f51494d46987/VerPeliculasUltraProvider.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/fd65582a49b3a0a3724f493f4fa1403542dd2218/VerPeliculasUltraProvider.cs3",
         "name": "VerPeliculasUltraProvider"
     }
 ]
