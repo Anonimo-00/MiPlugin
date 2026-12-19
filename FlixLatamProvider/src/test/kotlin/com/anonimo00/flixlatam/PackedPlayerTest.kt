@@ -1,6 +1,8 @@
 package com.anonimo00.flixlatam
 
 import com.anonimo00.shared.PackedPlayer
+import com.anonimo00.shared.VidHighPlayer
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -65,5 +67,58 @@ class PackedPlayerTest {
             "https://morencius.com/embed/loquesea",
         )
         assertTrue("Una pagina sin packer no deberia dar fuentes", sources.isEmpty())
+    }
+
+    @Test
+    fun `reconoce el player SPA de VidHigh`() {
+        assertTrue(
+            VidHighPlayer.matches("https://vidhigh-play.com/Dmuz2Myik38"),
+        )
+        // El dominio actual al que redirige morencius.com.
+        assertTrue(
+            VidHighPlayer.matches("https://vidhigh-player.com/VSo1f1oTMcU"),
+        )
+    }
+
+    @Test
+    fun `cifra el slug como el player SPA`() {
+        // Este valor es el que usa el bundle real para pedir el tracking.
+        // El hostname forma parte del IV: usar la URL completa produce otro
+        // ciphertext y el servidor responde 204 sin cabecera x-tracking.
+        assertEquals(
+            "4b719f2871a882c78eeced2048219231",
+            VidHighPlayer.encrypt("Dmuz2Myik38", "vidhigh-play.com", now = 0L),
+        )
+    }
+
+    @Test
+    fun `cifra el slug con el dominio actual del player SPA`() {
+        // El bundle de vidhigh-player.com usa el mismo algoritmo pero el IV
+        // incluye el hostname nuevo en hexadecimal.
+        assertEquals(
+            "a90a876534868fefd8a28e7f85649218",
+            VidHighPlayer.encrypt("VSo1f1oTMcU", "vidhigh-player.com", now = 0L),
+        )
+    }
+
+    @Test
+    fun `descifra el tracking real y extrae la playlist SPA`() {
+        val resource = PackedPlayerTest::class.java.getResource("/vidhigh-tracking.enc")
+            ?: error("Falta el recurso de prueba vidhigh-tracking.enc")
+        val payload = resource.readText().trim()
+        val playerUrl = "https://vidhigh-play.com/Dmuz2Myik38"
+        val plain = VidHighPlayer.decrypt(payload, "vidhigh-play.com")
+        val sources = VidHighPlayer.sources(plain, playerUrl)
+
+        assertEquals("No se ha extraido la fuente HLS", 1, sources.size)
+        val source = sources.single()
+        assertEquals("hls", source.key)
+        assertTrue(
+            "La fuente no es la playlist real: ${source.url}",
+            source.url.endsWith("/master.txt"),
+        )
+        assertTrue("La fuente HLS no se reconoce como playlist", source.isPlaylist)
+        assertEquals("https://vidhigh-play.com", source.headers["Origin"])
+        assertEquals(playerUrl, source.headers["Referer"])
     }
 }

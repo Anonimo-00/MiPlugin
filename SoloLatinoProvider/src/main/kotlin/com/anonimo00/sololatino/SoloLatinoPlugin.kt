@@ -13,4 +13,9 @@ class SoloLatinoPlugin : Plugin() {
         SoloLatinoWeb.attach(context)
         registerMainAPI(SoloLatinoProvider())
     }
+
+    /** Destruye el WebView cuando CloudStream recarga o descarga el plugin. */
+    override fun beforeUnload() {
+        SoloLatinoWeb.release()
+    }
 }

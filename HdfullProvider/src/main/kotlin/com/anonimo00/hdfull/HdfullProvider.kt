@@ -1,7 +1,12 @@
 package com.anonimo00.hdfull
 
+import android.app.Activity
 import android.app.AlertDialog
+import android.app.Application
 import android.content.Context
+import android.content.DialogInterface
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.util.Base64
 import android.util.Log
@@ -17,6 +22,7 @@ import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.MainPageRequest
 import com.lagradost.cloudstream3.Score
 import com.lagradost.cloudstream3.SearchResponse
+import com.lagradost.cloudstream3.SearchResponseList
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.app
@@ -26,6 +32,7 @@ import com.lagradost.cloudstream3.newEpisode
 import com.lagradost.cloudstream3.newHomePageResponse
 import com.lagradost.cloudstream3.newMovieLoadResponse
 import com.lagradost.cloudstream3.newMovieSearchResponse
+import com.lagradost.cloudstream3.newSearchResponseList
 import com.lagradost.cloudstream3.newTvSeriesLoadResponse
 import com.lagradost.cloudstream3.newTvSeriesSearchResponse
 import com.lagradost.cloudstream3.utils.ExtractorLink
@@ -39,15 +46,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
-import java.net.URLEncoder
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Proveedor de hdfull.org (peliculas y series en espanol latino).
@@ -55,7 +63,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * **El sitio es privado**: casi todas las rutas redirigen a `/login`, asi que
  * hace falta una cuenta. La extension pide usuario y contrasena en el panel de
  * ajustes de la propia app (el icono de "tune" junto a la extension) y guarda
- * la sesion (PHPSESSID) en las SharedPreferences.
+ * usuario, contrasena, cookie PHPSESSID y token CSRF cifrados con Android
+ * Keystore en un archivo privado no respaldable.
  *
  * Como funciona el reproductor:
  *
@@ -68,14 +77,16 @@ import java.util.concurrent.atomic.AtomicBoolean
  *   sitio (1=powvideo, 2=streamplay, 4=upstream, 5=cloudvideo, 6=streamtape,
  *   12=gamovideo, 15=mixdrop, 31=vidoza, 40=vidmoly, 45=waaw/hqq).
  * - La busqueda es un POST a `/buscar` con `__csrf_magic`, `menu=search` y
- *   `query`, y las temporadas/episodios seSacan de `/a/episodes`.
+ *   `query`, y las temporadas/episodios se sacan de `/a/episodes`.
  */
 class HdfullProvider(private val context: Context) : MainAPI() {
     override var mainUrl = "https://hdfull.org"
     override var name = "HDFull"
     override var lang = "es"
     override val hasMainPage = true
-    override val hasChromecastSupport = true
+    override val hasQuickSearch = true
+    // Los enlaces de Hoster requieren Referer; Chromecast no lo reenvia.
+    override val hasChromecastSupport = false
     override val hasDownloadSupport = true
     override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries)
 
@@ -92,25 +103,80 @@ class HdfullProvider(private val context: Context) : MainAPI() {
         "peliculas-actualizadas" to "Actualizadas",
     )
 
-    private val prefs = context.getSharedPreferences("hdfull", Context.MODE_PRIVATE)
+    private val appContext = (context.applicationContext ?: context) as Application
+    private val secureStore = HdfullSecureStore(appContext)
+    private val legacyPrefs = appContext.getSharedPreferences("hdfull", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    /** Evita abrir el dialogo de credenciales varias veces a la vez. */
-    private val prompting = AtomicBoolean(false)
+    /** Coordina un unico login; las demas peticiones esperan ese mismo intento. */
+    private val loginGate = HdfullLoginGate(LOGIN_WAIT_TIMEOUT_MS)
 
-    // ---------- credenciales ----------
+    /** Evita que varias busquuras pidan el token CSRF a la vez. */
+    private val csrfMutex = Mutex()
 
-    private var user: String?
-        get() = prefs.getString("user", null)
-        set(value) = prefs.edit().putString("user", value).apply()
+    @Volatile
+    private var cachedCsrf: CachedCsrf? = null
 
-    private var password: String?
-        get() = prefs.getString("password", null)
-        set(value) = prefs.edit().putString("password", value).apply()
+    @Volatile
+    private var activePrompt: CompletableDeferred<String?>? = null
 
-    private var session: String?
-        get() = prefs.getString("session", null)
-        set(value) = prefs.edit().putString("session", value).apply()
+    @Volatile
+    private var currentDialog: AlertDialog? = null
+
+    @Volatile
+    private var promptActivity: Activity? = null
+
+    @Volatile
+    private var closed = false
+
+    private val activityCallbacks = object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityCreated(activity: Activity, savedInstanceState: android.os.Bundle?) = Unit
+        override fun onActivityStarted(activity: Activity) = Unit
+        override fun onActivityResumed(activity: Activity) = Unit
+        override fun onActivityPaused(activity: Activity) = Unit
+        override fun onActivityStopped(activity: Activity) = Unit
+        override fun onActivitySaveInstanceState(activity: Activity, outState: android.os.Bundle) = Unit
+        override fun onActivityDestroyed(activity: Activity) {
+            if (activity === promptActivity) cancelPrompt()
+        }
+    }
+
+    init {
+        appContext.registerActivityLifecycleCallbacks(activityCallbacks)
+        migrateLegacyCredentials()
+        val stored = secureStore.read()
+        if (!stored.session.isNullOrBlank() && !stored.csrf.isNullOrBlank()) {
+            cachedCsrf = CachedCsrf(stored.session, stored.csrf)
+        }
+    }
+
+    /**
+     * Migra una vez las credenciales que versiones anteriores guardaban en
+     * texto plano y borra inmediatamente las preferencias heredadas.
+     */
+    private fun migrateLegacyCredentials() {
+        val legacyUser = legacyPrefs.getString("user", null)
+        val legacyPassword = legacyPrefs.getString("password", null)
+        val legacySession = legacyPrefs.getString("session", null)
+        if (legacyUser.isNullOrBlank() && legacyPassword.isNullOrBlank() && legacySession.isNullOrBlank()) {
+            return
+        }
+
+        val current = secureStore.read()
+        if (current.user.isNullOrBlank() && current.password.isNullOrBlank() && current.session.isNullOrBlank()) {
+            secureStore.write(
+                HdfullSecureData(
+                    user = legacyUser,
+                    password = legacyPassword,
+                    session = legacySession,
+                ),
+            )
+        }
+        // Si el almacen cifrado no esta disponible, las credenciales antiguas se
+        // borran igualmente: es preferible pedir login otra vez que guardar
+        // secretos en claro.
+        legacyPrefs.edit().clear().commit()
+    }
 
     // ---------- panel de ajustes ----------
 
@@ -127,59 +193,134 @@ class HdfullProvider(private val context: Context) : MainAPI() {
      * Muestra el dialogo con los campos de usuario y contrasena.
      *
      * @param pending si no es null, se completa con la cookie de sesion en
-     * cuanto el usuario guarda unos credenciales validos (o con null si
-     * cancela). Sirve para que el proveedor pueda pedir las credenciales
-     * cuando aun no hay ninguna guardada.
+     * cuanto el usuario guarda unas credenciales validas (o con null si
+     * cancela o se destruye la Activity).
+     * @return false si no hay una Activity utilizable.
      */
-    private suspend fun showSettings(ctx: Context, pending: CompletableDeferred<String?>?) {
-        val userField = EditText(ctx).apply {
+    private suspend fun showSettings(
+        ctx: Context,
+        pending: CompletableDeferred<String?>?,
+    ): Boolean {
+        val activity = HdfullActivityResolver.currentActivity(ctx)
+        if (!HdfullActivityResolver.isUsable(activity)) {
+            Log.w(name, "No hay una Activity disponible para mostrar el login de HDFull")
+            pending?.complete(null)
+            return false
+        }
+
+        val userField = EditText(activity).apply {
             hint = "Usuario"
             setSingleLine()
-            setText(user ?: "")
+            setText(secureStore.read().user.orEmpty())
         }
-        val passField = EditText(ctx).apply {
+        val passField = EditText(activity).apply {
             hint = "Contrasena"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setSingleLine()
         }
-        val layout = LinearLayout(ctx).apply {
+        val layout = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 24, 48, 8)
             addView(userField)
             addView(passField)
         }
-        AlertDialog.Builder(ctx)
+        val dialog = AlertDialog.Builder(activity)
             .setTitle("HDFull: cuenta")
             .setMessage("hdfull necesita una cuenta para ver el catalogo. Puedes registrarte gratis en hdfull.org.")
             .setView(layout)
-            .setPositiveButton("Guardar") { _, _ ->
+            .setPositiveButton("Guardar", null)
+            .setNegativeButton("Cancelar", null)
+            .create()
+
+        currentDialog = dialog
+        promptActivity = activity
+        dialog.setOnDismissListener {
+            pending?.complete(null)
+            if (currentDialog === dialog) currentDialog = null
+            if (promptActivity === activity) promptActivity = null
+        }
+        dialog.setOnShowListener {
+            dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
                 val typedUser = userField.text.toString().trim()
+                // La contrasena no se recorta: los espacios pueden ser validos.
                 val typedPassword = passField.text.toString()
-                user = typedUser
-                password = typedPassword
+                if (typedUser.isBlank() || typedPassword.isBlank()) {
+                    Toast.makeText(activity, "Completa usuario y contraseña", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+
+                dialog.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled = false
+                dialog.getButton(DialogInterface.BUTTON_NEGATIVE).isEnabled = false
+                userField.isEnabled = false
+                passField.isEnabled = false
                 scope.launch {
-                    val cookie = if (typedUser.isNotBlank() && typedPassword.isNotBlank()) {
-                        login(typedUser, typedPassword)
-                    } else {
-                        null
-                    }
-                    if (cookie == null) {
-                        // Credenciales invalidas: las borramos para no insistir.
-                        clearCredentials()
+                    try {
+                        when (val outcome = login(typedUser, typedPassword)) {
+                            is LoginOutcome.Success -> {
+                                Toast.makeText(activity, "Sesión iniciada", Toast.LENGTH_SHORT).show()
+                                pending?.complete(outcome.cookie)
+                                dialog.dismiss()
+                            }
+
+                            LoginOutcome.Invalid -> {
+                                clearCredentials()
+                                Toast.makeText(
+                                    activity,
+                                    "Usuario o contraseña incorrectos",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                                pending?.complete(null)
+                                enableCredentialsDialog(dialog, userField, passField)
+                            }
+
+                            LoginOutcome.Unavailable -> {
+                                Toast.makeText(
+                                    activity,
+                                    "No se pudo iniciar sesión en HDFull",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                                pending?.complete(null)
+                                enableCredentialsDialog(dialog, userField, passField)
+                            }
+                        }
+                    } catch (error: CancellationException) {
+                        pending?.complete(null)
+                        throw error
+                    } catch (error: Exception) {
+                        Log.w(name, "No se pudo validar la cuenta de HDFull: ${error.message}")
                         Toast.makeText(
-                            ctx,
-                            "Usuario o contraseña incorrectos",
+                            activity,
+                            "No se pudo iniciar sesión en HDFull",
                             Toast.LENGTH_LONG,
                         ).show()
-                    } else {
-                        Toast.makeText(ctx, "Sesión iniciada", Toast.LENGTH_SHORT).show()
+                        pending?.complete(null)
+                        enableCredentialsDialog(dialog, userField, passField)
                     }
-                    pending?.complete(cookie)
                 }
             }
-            .setNegativeButton("Cancelar") { _, _ -> pending?.complete(null) }
-            .setOnCancelListener { pending?.complete(null) }
-            .show()
+        }
+
+        return try {
+            dialog.show()
+            true
+        } catch (error: Exception) {
+            Log.w(name, "No se pudo abrir el dialogo de HDFull: ${error.message}")
+            currentDialog = null
+            promptActivity = null
+            pending?.complete(null)
+            false
+        }
+    }
+
+    private fun enableCredentialsDialog(
+        dialog: AlertDialog,
+        userField: EditText,
+        passField: EditText,
+    ) {
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled = true
+        dialog.getButton(DialogInterface.BUTTON_NEGATIVE).isEnabled = true
+        userField.isEnabled = true
+        passField.isEnabled = true
     }
 
     // ---------- sesion ----------
@@ -187,96 +328,193 @@ class HdfullProvider(private val context: Context) : MainAPI() {
     /**
      * Devuelve una sesion valida. Si no hay ninguna guardada, se intenta iniciar
      * sesion con las credenciales guardadas y, si tampoco las hay, se pide al
-     * usuario que las escriba en el panel de ajustes.
-     *
-     * Si el login con credenciales guardadas falla, se borran esas credenciales
-     * para no pedirle al usuario una y otra vez algo que ya no sirve.
+     * usuario que las escriba. Todas las peticiones concurrentes esperan el
+     * mismo login en curso en vez de fallar silenciosamente.
      */
     private suspend fun ensureSession(): String? {
-        session?.let { return it }
-        if (!prompting.compareAndSet(false, true)) return null
-        return try {
-            val storedUser = user
-            val storedPassword = password
-            if (!storedUser.isNullOrBlank() && !storedPassword.isNullOrBlank()) {
-                login(storedUser, storedPassword)?.let { return it }
-                // Login falló con credenciales guardadas: las borramos para no
-                // insistir con algo que ya no sirve.
-                clearCredentials()
+        if (closed) return null
+        secureStore.read().session?.takeIf { it.isNotBlank() }?.let { return it }
+
+        val result = loginGate.run { performSessionSetup() }
+        if (result.owner && result.value == null) cancelPrompt()
+        return result.value
+    }
+
+    private suspend fun performSessionSetup(): String? {
+        secureStore.read().session?.takeIf { it.isNotBlank() }?.let { return it }
+
+        val stored = secureStore.read()
+        if (!stored.user.isNullOrBlank() && !stored.password.isNullOrBlank()) {
+            try {
+                when (val outcome = login(stored.user, stored.password)) {
+                    is LoginOutcome.Success -> return outcome.cookie
+                    LoginOutcome.Invalid -> {
+                        // Las credenciales guardadas ya no sirven: se pide otra vez.
+                        clearCredentials()
+                    }
+
+                    LoginOutcome.Unavailable -> {
+                        Log.w(name, "HDFull no permitio iniciar sesión con las credenciales guardadas")
+                        return null
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.w(name, "No se pudo iniciar sesión con las credenciales guardadas: ${error.message}")
+                return null
             }
-            val pending = CompletableDeferred<String?>()
-            withContext(Dispatchers.Main) { showSettings(context, pending) }
+        }
+
+        val pending = CompletableDeferred<String?>()
+        activePrompt = pending
+        val shown = withContext(Dispatchers.Main) { showSettings(appContext, pending) }
+        if (!shown) pending.complete(null)
+        return try {
             pending.await()
         } finally {
-            prompting.set(false)
+            if (activePrompt === pending) activePrompt = null
         }
     }
 
-    /** Borra usuario, contraseña y sesión guardados. */
-    private fun clearCredentials() {
-        user = null
-        password = null
-        session = null
+    private sealed class LoginOutcome {
+        data class Success(val cookie: String, val csrf: String) : LoginOutcome()
+        data object Invalid : LoginOutcome()
+        data object Unavailable : LoginOutcome()
     }
 
-    /** Inicia sesion y guarda la cookie de sesion. */
-    private suspend fun login(user: String, password: String): String? = withContext(Dispatchers.IO) {
+    /** Inicia sesion y guarda de forma cifrada cookie, CSRF y credenciales. */
+    private suspend fun login(user: String, password: String): LoginOutcome = withContext(Dispatchers.IO) {
         val page = app.get("$mainUrl/login")
-        val magic = csrfOf(page.text) ?: return@withContext null
-        val sid = page.headers.values("Set-Cookie")
-            .firstOrNull { it.startsWith("PHPSESSID=") }
-            ?.substringBefore(";")
-            ?.substringAfter("=")
-            ?: return@withContext null
-        val cookie = "PHPSESSID=$sid"
+        val magic = csrfOf(page.text) ?: return@withContext LoginOutcome.Unavailable
+        val initialCookie = sessionCookieOf(page.headers.values("Set-Cookie"))
+            ?: return@withContext LoginOutcome.Unavailable
         val response = app.post(
             "$mainUrl/a/login",
             headers = mapOf(
-                "Cookie" to cookie,
+                "Cookie" to initialCookie,
                 "X-Requested-With" to "XMLHttpRequest",
                 "Referer" to "$mainUrl/login",
             ),
-            data = mapOf(
-                "username" to encode(user),
-                "password" to encode(password),
-                "action" to "login",
-                "__csrf_magic" to encode(magic),
-            ),
+            requestBody = HdfullForms.login(user, password, magic),
         )
         val ok = runCatching { JSONObject(response.text).optString("status") == "OK" }
             .getOrDefault(false)
-        if (!ok) return@withContext null
-        session = cookie
-        cookie
+        if (!ok) return@withContext LoginOutcome.Invalid
+
+        var cookie = sessionCookieOf(response.headers.values("Set-Cookie")) ?: initialCookie
+        var csrf = magic
+        if (cookie != initialCookie) {
+            // Si el servidor renueva PHPSESSID, el token anterior puede quedar
+            // ligado a la sesion anterior: se toma uno nuevo de la pagina inicial.
+            val home = try {
+                app.get("$mainUrl/", headers = mapOf("Cookie" to cookie))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                null
+            }
+            csrf = home?.let { csrfOf(it.text) } ?: magic
+        }
+
+        val current = secureStore.read()
+        val saved = secureStore.write(
+            current.copy(
+                user = user,
+                password = password,
+                session = cookie,
+                csrf = csrf,
+            ),
+        )
+        if (!saved) {
+            Log.w(name, "La sesión de HDFull es válida, pero no se pudo guardar cifrada")
+        }
+        cachedCsrf = CachedCsrf(cookie, csrf)
+        LoginOutcome.Success(cookie, csrf)
+    }
+
+    private fun sessionCookieOf(setCookieHeaders: List<String>): String? {
+        val value = setCookieHeaders.firstOrNull { it.contains("PHPSESSID=") }
+            ?: return null
+        val sid = value.substringBefore(';').substringAfter("PHPSESSID=").trim()
+        return sid.takeIf { it.isNotBlank() }?.let { "PHPSESSID=$it" }
+    }
+
+    /** Borra usuario, contraseña, sesión y token guardados. */
+    private fun clearCredentials() {
+        secureStore.clear()
+        cachedCsrf = null
+    }
+
+    /** Invalida solo la sesión; conserva las credenciales para renovar. */
+    private fun clearSessionIfCurrent(cookie: String) {
+        val current = secureStore.read()
+        if (current.session != cookie) return
+        secureStore.write(current.copy(session = null, csrf = null))
+        if (cachedCsrf?.cookie == cookie) cachedCsrf = null
+    }
+
+    private fun cancelPrompt() {
+        activePrompt?.complete(null)
+        activePrompt = null
+        val dialog = currentDialog
+        currentDialog = null
+        promptActivity = null
+        if (dialog != null) {
+            scope.launch { runCatching { dialog.dismiss() } }
+        }
     }
 
     /**
      * Pide una pagina con la sesion. Si la sesion ha caducado (el sitio
-     * redirige a `/login`) se vuelve a iniciar sesion con las credenciales
-     * guardadas.
+     * redirige a `/login`) se invalida y se vuelve a iniciar sesion. Si no hay
+     * credenciales se pide login solo cuando existe una Activity; en segundo
+     * plano se devuelve null con un log claro.
      */
-    private suspend fun getPage(path: String): Page? = withContext(Dispatchers.IO) {
-        var cookie = ensureSession() ?: return@withContext null
+    private suspend fun getPage(path: String, requestTimeoutMs: Long? = null): Page? {
+        var cookie = ensureSession() ?: return null
         // `load`/`loadLinks` reciben urls absolutas; si se antepusiera el
         // dominio saldria "https://hdfull.orghttps://..." (host invalido y
         // NXDOMAIN), asi que solo se anteponen las rutas relativas.
         val target = if (path.startsWith("http")) path else "$mainUrl$path"
-        var response = app.get(target, headers = mapOf("Cookie" to cookie))
-        if (response.url.contains("/login")) {
-            session = null
-            val storedUser = user
-            val storedPassword = password
-            if (storedUser.isNullOrBlank() || storedPassword.isNullOrBlank()) {
-                return@withContext null
-            }
-            cookie = login(storedUser, storedPassword) ?: return@withContext null
-            response = app.get(target, headers = mapOf("Cookie" to cookie))
+        var response = fetchPage(target, cookie, requestTimeoutMs) ?: return null
+        if (isLoginPage(response.url, response.text)) {
+            Log.i(name, "La sesión de HDFull caducó; intentará renovarla")
+            clearSessionIfCurrent(cookie)
+            cookie = ensureSession() ?: return null
+            response = fetchPage(target, cookie, requestTimeoutMs) ?: return null
+            if (isLoginPage(response.url, response.text)) return null
         }
-        Page(response.text, response.document)
+        val csrf = csrfOf(response.text)
+        if (!csrf.isNullOrBlank()) cacheCsrf(cookie, csrf)
+        return Page(response.text, response.document, cookie, csrf)
     }
 
-    /** Contenido de una pagina (html + documento parseado). */
-    private data class Page(val html: String, val document: Element)
+    private suspend fun fetchPage(
+        target: String,
+        cookie: String,
+        requestTimeoutMs: Long?,
+    ) = withContext(Dispatchers.IO) {
+        val request = suspend { app.get(target, headers = mapOf("Cookie" to cookie)) }
+        if (requestTimeoutMs == null) request() else withTimeout(requestTimeoutMs) { request() }
+    }
+
+    private fun isLoginPage(url: String, html: String): Boolean {
+        return url.contains("/login", ignoreCase = true) ||
+            html.contains("id=\"popup_login_form\"", ignoreCase = true) ||
+            html.contains("name='__csrf_magic'", ignoreCase = true) &&
+            html.contains("name=\"password\"", ignoreCase = true)
+    }
+
+    /** Contenido de una pagina (html + documento parseado + sesion). */
+    private data class Page(
+        val html: String,
+        val document: Element,
+        val cookie: String,
+        val csrf: String?,
+    )
+
+    private data class CachedCsrf(val cookie: String, val token: String)
 
     // ---------- tarjetas ----------
 
@@ -310,8 +548,8 @@ class HdfullProvider(private val context: Context) : MainAPI() {
 
     private fun cards(document: Element): List<SearchResponse> {
         val detailed = document.select("div.span-6.inner-6.tt.view").mapNotNull { it.toCard() }
-        if (detailed.isNotEmpty()) return detailed
-        return document.select("div.span-6").mapNotNull { it.toCard() }
+        if (detailed.isNotEmpty()) return detailed.distinctBy { it.url }
+        return document.select("div.span-6").mapNotNull { it.toCard() }.distinctBy { it.url }
     }
 
     // ---------- pagina principal ----------
@@ -331,38 +569,95 @@ class HdfullProvider(private val context: Context) : MainAPI() {
     }
 
     /** El sitio pagina las listas con enlaces `/<seccion>/<numero>`. */
-    private fun hasNextPage(document: Element, page: Int): Boolean {
-        val next = document.select("div.row-pages-wrapper a, .pagination a, a[href*=page=]")
-        return next.any { link ->
-            val href = link.attr("href")
-            val number = href.substringAfterLast("/").substringBefore("?").toIntOrNull()
-            number != null && number > page
-        }
-    }
+    private fun hasNextPage(document: Element, page: Int): Boolean =
+        HdfullPagination.hasNextPage(document, page)
 
     // ---------- busqueda ----------
 
     override suspend fun search(query: String): List<SearchResponse> =
-        SearchHelper.smartSearch(name, query) { siteSearch(it) }
+        SearchHelper.smartSearch(name, query) { siteSearch(it, 1).cards }
+
+    /** Busqueda paginada; el sitio usa rutas `/buscar`, `/buscar/2`, etc. */
+    override suspend fun search(query: String, page: Int): SearchResponseList? {
+        val result = siteSearch(query, page.coerceAtLeast(1))
+        return newSearchResponseList(result.cards, result.hasNext)
+    }
+
+    /** La busqueda rapida hace una sola consulta y no prueba alias. */
+    override suspend fun quickSearch(query: String): List<SearchResponse> =
+        siteSearch(query, 1).cards.take(QUICK_SEARCH_LIMIT)
+
+    private data class SiteSearchResult(
+        val cards: List<SearchResponse>,
+        val hasNext: Boolean,
+    )
 
     /** Busqueda en el sitio (la usa [search] con consultas alternativas). */
-    private suspend fun siteSearch(query: String): List<SearchResponse> {
-        val cookie = ensureSession() ?: return emptyList()
-        val magic = getPage("/")?.let { csrfOf(it.html) } ?: return emptyList()
-        val response = app.post(
-            "$mainUrl/buscar",
-            headers = mapOf(
-                "Cookie" to cookie,
-                "X-Requested-With" to "XMLHttpRequest",
-                "Referer" to "$mainUrl/",
-            ),
-            data = mapOf(
-                "__csrf_magic" to encode(magic),
-                "menu" to "search",
-                "query" to encode(query),
-            ),
+    private suspend fun siteSearch(
+        query: String,
+        page: Int,
+        allowSessionRetry: Boolean = true,
+    ): SiteSearchResult {
+        val (cookie, magic) = csrfForSession() ?: return SiteSearchResult(emptyList(), false)
+        val endpoint = if (page <= 1) "$mainUrl/buscar" else "$mainUrl/buscar/$page"
+        val response = withContext(Dispatchers.IO) {
+            app.post(
+                endpoint,
+                headers = mapOf(
+                    "Cookie" to cookie,
+                    "X-Requested-With" to "XMLHttpRequest",
+                    "Referer" to "$mainUrl/buscar",
+                ),
+                requestBody = HdfullForms.search(query, magic),
+            )
+        }
+        if (isLoginPage(response.url, response.text)) {
+            Log.i(name, "La sesión de HDFull caducó durante la búsqueda")
+            clearSessionIfCurrent(cookie)
+            if (allowSessionRetry) return siteSearch(query, page, false)
+            return SiteSearchResult(emptyList(), false)
+        }
+
+        val document = Jsoup.parse(response.text)
+        return SiteSearchResult(
+            cards = cards(document),
+            hasNext = HdfullPagination.hasNextPage(document, page),
         )
-        return cards(Jsoup.parse(response.text))
+    }
+
+    /**
+     * Devuelve cookie y CSRF de la misma sesion. El token se conserva mientras
+     * no cambie PHPSESSID; asi las busquedas no necesitan pedir `/` cada vez.
+     */
+    private suspend fun csrfForSession(): Pair<String, String>? {
+        val cookie = ensureSession() ?: return null
+        cachedCsrf?.let { cached ->
+            if (cached.cookie == cookie) return cookie to cached.token
+        }
+
+        csrfMutex.lock()
+        try {
+            cachedCsrf?.let { cached ->
+                if (cached.cookie == cookie) return cookie to cached.token
+            }
+            val page = getPage("/") ?: return null
+            val token = page.csrf ?: csrfOf(page.html)
+            if (token.isNullOrBlank()) return null
+            cacheCsrf(page.cookie, token)
+            return page.cookie to token
+        } finally {
+            csrfMutex.unlock()
+        }
+    }
+
+    private fun cacheCsrf(cookie: String, token: String) {
+        val cached = cachedCsrf
+        if (cached?.cookie == cookie && cached.token == token) return
+        cachedCsrf = CachedCsrf(cookie, token)
+        val current = secureStore.read()
+        if (current.session == cookie && current.csrf != token) {
+            secureStore.write(current.copy(csrf = token))
+        }
     }
 
     // ---------- ficha ----------
@@ -403,94 +698,157 @@ class HdfullProvider(private val context: Context) : MainAPI() {
     }
 
     /**
-     * Episodios de una serie. El sitio los carga por ajax con `/a/episodes`,
-     * pero tambien vienen en el HTML de la ficha, asi que se usa lo que
-     * aparezca primero.
+     * Episodios de una serie. Se recorren todas las temporadas enlazadas en
+     * la ficha, aunque el HTML inicial ya contenga episodios. Una temporada
+     * vacia no interrumpe el recorrido: puede faltar una temporada intermedia.
      */
     private suspend fun episodesOf(page: Page): List<Episode> {
-        val episodes = episodeLinks(page.document).toMutableList()
-        if (episodes.isEmpty()) {
-            val slug = page.document.selectFirst("#season-list a")?.attr("href")
+        val htmlEpisodes = episodeInfos(page.document)
+        val seasons = HdfullEpisodeParser.seasons(page.document, mainUrl)
+        val lists = mutableListOf(htmlEpisodes)
+
+        for (season in seasons) {
+            val seasonPage = getPage(season.url) ?: continue
+            lists += episodeInfos(seasonPage.document)
+        }
+
+        var episodes = HdfullEpisodeParser.merge(*lists.toTypedArray())
+        val representedSeasons = episodes.map { it.season }.toSet()
+        val missingLinkedSeason = seasons.any { it.number !in representedSeasons }
+        if (episodes.isEmpty() || seasons.isEmpty() || seasons.size == 1 || missingLinkedSeason) {
+            // La API complementa (no sustituye) al HTML: se usa para descubrir
+            // temporadas que la ficha no enlaza o para completar una temporada.
+            val apiEpisodes = episodesFromApi(page, seasons.map { it.number })
+            episodes = HdfullEpisodeParser.merge(episodes, apiEpisodes)
+        }
+
+        return episodes.map { episode ->
+            newEpisode(episode.url) {
+                this.name = episode.name
+                this.season = episode.season
+                this.episode = episode.episode
+            }
+        }
+    }
+
+    /** Episodios normalizados y deduplicados que aparecen en el HTML. */
+    private fun episodeInfos(document: Element): List<HdfullEpisodeInfo> =
+        HdfullEpisodeParser.episodes(document, mainUrl)
+
+    /** Ultimo recurso: la API de episodios del propio sitio. */
+    private suspend fun episodesFromApi(
+        page: Page,
+        knownSeasons: List<Int>,
+    ): List<HdfullEpisodeInfo> {
+        val cookie = secureStore.read().session ?: return emptyList()
+        val sid = SID_REGEX.find(page.html)?.groupValues?.get(1) ?: return emptyList()
+        val slug = HdfullEpisodeParser.seasons(page.document, mainUrl)
+            .firstOrNull()
+            ?.url
+            ?.substringAfter("/serie/")
+            ?.substringBefore("/")
+            ?.takeIf { it.isNotBlank() }
+            ?: page.document.selectFirst("a[href*='/serie/']")
+                ?.attr("href")
                 ?.substringAfter("/serie/")
                 ?.substringBefore("/")
                 ?.takeIf { it.isNotBlank() }
-            if (slug != null) {
-                for (season in 1..MAX_SEASONS) {
-                    val seasonPage = getPage("/serie/$slug/temporada-$season") ?: break
-                    val found = episodeLinks(seasonPage.document)
-                    if (found.isEmpty()) break
-                    episodes += found
-                }
-            }
-        }
-        if (episodes.isEmpty()) episodes += episodesFromApi(page)
-        return episodes
-    }
-
-    /** Episodios que aparecen en el HTML con la ruta `/temporada-N/episodio-M`. */
-    private fun episodeLinks(document: Element): List<Episode> {
-        val result = mutableListOf<Episode>()
-        for (link in document.select("a[href*='/episodio-']")) {
-            val href = link.attr("href")
-            if (href.isBlank()) continue
-            val url = if (href.startsWith("http")) href else "$mainUrl$href"
-            val match = EPISODE_URL_REGEX.find(url) ?: continue
-            val season = match.groupValues[1].toIntOrNull() ?: continue
-            val number = match.groupValues[2].toIntOrNull() ?: continue
-            val title = link.text().trim().takeIf { it.isNotBlank() } ?: "Episodio $number"
-            result += newEpisode(url) {
-                this.name = title
-                this.season = season
-                this.episode = number
-            }
-        }
-        return result
-    }
-
-    /** Ultimo recurso: la API de episodios del propio sitio. */
-    private suspend fun episodesFromApi(page: Page): List<Episode> {
-        val cookie = session ?: return emptyList()
-        val sid = SID_REGEX.find(page.html)?.groupValues?.get(1) ?: return emptyList()
-        val slug = page.document.selectFirst("#season-list a")?.attr("href")
-            ?.substringAfter("/serie/")?.substringBefore("/")?.takeIf { it.isNotBlank() }
             ?: return emptyList()
-        val result = mutableListOf<Episode>()
-        for (season in 1..MAX_SEASONS) {
-            val response = app.post(
-                "$mainUrl/a/episodes",
-                headers = mapOf(
-                    "Cookie" to cookie,
-                    "X-Requested-With" to "XMLHttpRequest",
-                    "Referer" to "$mainUrl/serie/$slug",
-                ),
-                data = mapOf(
-                    "action" to "season",
-                    "start" to "0",
-                    "limit" to "100",
-                    "elang" to "ALL",
-                    "show" to sid,
-                    "season" to season.toString(),
-                ),
-            )
-            val array = runCatching { JSONArray(response.text) }.getOrNull() ?: break
-            if (array.length() == 0) break
+
+        val highestSeason = highestApiSeason(cookie, sid, slug)
+        val seasonsToFetch = when {
+            highestSeason > 0 -> (1..highestSeason).toList()
+            knownSeasons.isNotEmpty() -> knownSeasons.distinct().sorted()
+            else -> (1..MAX_SEASONS).toList()
+        }
+        val result = mutableListOf<HdfullEpisodeInfo>()
+        for (season in seasonsToFetch) {
+            val response = try {
+                app.post(
+                    "$mainUrl/a/episodes",
+                    headers = mapOf(
+                        "Cookie" to cookie,
+                        "X-Requested-With" to "XMLHttpRequest",
+                        "Referer" to "$mainUrl/serie/$slug",
+                    ),
+                    data = mapOf(
+                        "action" to "season",
+                        "start" to "0",
+                        "limit" to "0",
+                        "elang" to "ALL",
+                        "show" to sid,
+                        "season" to season.toString(),
+                    ),
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                continue
+            }
+            val array = runCatching { JSONArray(response.text) }.getOrNull() ?: continue
+            // Una temporada vacia no significa que las siguientes esten vacias.
+            if (array.length() == 0) continue
             for (index in 0 until array.length()) {
                 val item = array.optJSONObject(index) ?: continue
-                val number = item.optInt("episode", 0).takeIf { it > 0 } ?: continue
+                val number = item.optInt("episode", item.optInt("number", 0))
+                    .takeIf { it > 0 } ?: continue
                 val itemSeason = item.optInt("season", season).takeIf { it > 0 } ?: season
-                val permalink = item.optString("permalink").takeIf { it.isNotBlank() }
-                    ?: item.optString("perma").takeIf { it.isNotBlank() }
-                    ?: slug
-                val url = "$mainUrl/serie/$permalink/temporada-$itemSeason/episodio-$number"
-                val title = item.optString("title").takeIf { it.isNotBlank() } ?: "Episodio $number"
-                result += newEpisode(url) {
-                    this.name = title
-                    this.season = itemSeason
-                    this.episode = number
+                val permalink = item.optString("permalink").ifBlank { item.optString("perma") }
+                    .trim()
+                    .trim('/')
+                    .removePrefix("serie/")
+                    .ifBlank { slug }
+                val url = when {
+                    permalink.contains("/episodio-") -> "$mainUrl/$permalink"
+                    permalink.contains("/temporada-") -> "$mainUrl/serie/$permalink/episodio-$number"
+                    else -> "$mainUrl/serie/$permalink/temporada-$itemSeason/episodio-$number"
                 }
+                val title = apiEpisodeTitle(item).ifBlank { "Episodio $number" }
+                result += HdfullEpisodeInfo(url, title, itemSeason, number)
             }
         }
-        return result
+        return HdfullEpisodeParser.merge(result)
+    }
+
+    /** Consulta la temporada mas alta para no recorrer 30 peticiones a ciegas. */
+    private suspend fun highestApiSeason(cookie: String, sid: String, slug: String): Int {
+        for (action in listOf("lastest", "latest")) {
+            val response = try {
+                app.post(
+                    "$mainUrl/a/episodes",
+                    headers = mapOf(
+                        "Cookie" to cookie,
+                        "X-Requested-With" to "XMLHttpRequest",
+                        "Referer" to "$mainUrl/serie/$slug",
+                    ),
+                    data = mapOf(
+                        "action" to action,
+                        "start" to "0",
+                        "limit" to "1",
+                        "elang" to "ALL",
+                        "show" to sid,
+                    ),
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                continue
+            }
+            val array = runCatching { JSONArray(response.text) }.getOrNull() ?: continue
+            val highest = (0 until array.length()).mapNotNull { index ->
+                array.optJSONObject(index)?.optInt("season", 0)
+            }.maxOrNull() ?: 0
+            if (highest > 0) return highest
+        }
+        return 0
+    }
+
+    private fun apiEpisodeTitle(item: JSONObject): String {
+        val title = item.opt("title")
+        if (title is JSONObject) {
+            return title.optString("es").ifBlank { title.optString("en") }
+        }
+        return item.optString("title").ifBlank { item.optString("name") }
     }
 
     // ---------- enlaces ----------
@@ -502,7 +860,9 @@ class HdfullProvider(private val context: Context) : MainAPI() {
         callback: (ExtractorLink) -> Unit,
     ): Boolean {
         val page = try {
-            withTimeout(15_000) { getPage(data) }
+            // El timeout solo limita la descarga de la pagina. El login puede
+            // tardar mas si el usuario debe introducir sus credenciales.
+            getPage(data, requestTimeoutMs = 15_000)
         } catch (e: TimeoutCancellationException) {
             Log.w(name, "La pagina $data tardo demasiado en cargar")
             return false
@@ -670,6 +1030,23 @@ class HdfullProvider(private val context: Context) : MainAPI() {
         }
     }
 
+    /** Libera callbacks y dialogos cuando CloudStream descarga el plugin. */
+    fun close() {
+        if (closed) return
+        closed = true
+        activePrompt?.complete(null)
+        activePrompt = null
+        loginGate.cancel()
+        val dialog = currentDialog
+        currentDialog = null
+        promptActivity = null
+        if (dialog != null) {
+            Handler(Looper.getMainLooper()).post { runCatching { dialog.dismiss() } }
+        }
+        runCatching { appContext.unregisterActivityLifecycleCallbacks(activityCallbacks) }
+        scope.cancel()
+    }
+
     // ---------- cripto ----------
 
     /**
@@ -686,22 +1063,25 @@ class HdfullProvider(private val context: Context) : MainAPI() {
         }
     }
 
-    private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
-
     /** El token csrf va en un input oculto de todas las paginas con sesion. */
     private fun csrfOf(html: String): String? {
+        val parsed = runCatching {
+            Jsoup.parse(html).selectFirst("input[name=__csrf_magic]")?.attr("value")
+        }.getOrNull()
+        if (!parsed.isNullOrBlank()) return parsed
         val tag = CSRF_INPUT.find(html)?.value ?: return null
         return VALUE_REGEX.find(tag)?.groupValues?.get(1)
     }
 
     companion object {
         private const val MAX_SEASONS = 30
+        private const val LOGIN_WAIT_TIMEOUT_MS = 180_000L
+        private const val QUICK_SEARCH_LIMIT = 30
 
         private val CSRF_INPUT = Regex("""<input[^>]*__csrf_magic[^>]*>""")
         private val VALUE_REGEX = Regex("""value=['"]([^'"]+)['"]""")
         private val AD_REGEX = Regex("""var\s+ad\s*=\s*'([^']+)'""")
         private val SID_REGEX = Regex("""var\s+sid\s*=\s*['"]?(\d+)""")
-        private val EPISODE_URL_REGEX = Regex("""/temporada-(\d+)/episodio-(\d+)""")
         private val M3U8_REGEX = Regex("""(https?://[^"'\s\\]+\.m3u8[^"'\s\\]*)""")
         private val SOURCES_REGEX = Regex("""src\s*:\s*['"]([^'"]+)['"]""")
         private val REDIRECT_REGEX = Regex("""hostRedirection\s*=\s*['"]([^'"]+)['"]""")

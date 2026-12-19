@@ -4,6 +4,8 @@ import android.util.Base64
 import android.util.Log
 import com.anonimo00.shared.PackedPlayer
 import com.anonimo00.shared.SearchHelper
+import com.anonimo00.shared.newContentLoadResponse
+import com.anonimo00.shared.newContentSearchResponse
 import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.HomePageResponse
 import com.lagradost.cloudstream3.LoadResponse
@@ -17,8 +19,6 @@ import com.lagradost.cloudstream3.fixUrlNull
 import com.lagradost.cloudstream3.mainPageOf
 import com.lagradost.cloudstream3.newEpisode
 import com.lagradost.cloudstream3.newHomePageResponse
-import com.lagradost.cloudstream3.newTvSeriesLoadResponse
-import com.lagradost.cloudstream3.newTvSeriesSearchResponse
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.loadExtractor
@@ -43,7 +43,8 @@ class LatanimeProvider : MainAPI() {
     override var name = "Latanime"
     override var lang = "es"
     override val hasMainPage = true
-    override val hasChromecastSupport = true
+    // Los enlaces finales llevan Referer y cabeceras de origen.
+    override val hasChromecastSupport = false
     override val hasDownloadSupport = true
     /** La busqueda es una sola peticion: sirve para la busqueda rapida de la app. */
     override val hasQuickSearch = true
@@ -61,21 +62,31 @@ class LatanimeProvider : MainAPI() {
     // ---------- helpers ----------
 
     private fun Element.toSearchResponse(): SearchResponse? {
-        val link = this.selectFirst("a[href*=/anime/]")?.attr("href")?.takeIf { it.isNotBlank() } ?: return null
-        val title = this.selectFirst("div.seriedetails h3.my-1")?.text()?.trim()
-            ?: this.selectFirst("div.serieimg img")?.attr("alt")?.trim()?.takeIf { it.isNotBlank() }
+        // La tarjeta completa es un enlace. No se busca otro `a` dentro del
+        // propio `a`: eso descartaba todas las tarjetas del buscador actual.
+        val link = attr("href").takeIf { it.isNotBlank() } ?: return null
+        val title = selectFirst("div.seriedetails h3.my-1")?.text()?.trim()
+            ?: selectFirst("div.serieimg img")?.attr("alt")?.trim()?.takeIf { it.isNotBlank() }
             ?: return null
-        val poster = this.selectFirst("div.serieimg img")?.attr("data-src")?.takeIf { it.isNotBlank() }
-            ?: this.selectFirst("div.serieimg img")?.attr("src")
-        val year = this.select("div.seriedetails span").lastOrNull()?.text()?.trim()?.toIntOrNull()
-        return newTvSeriesSearchResponse(title, link, TvType.Anime) {
-            this.posterUrl = fixUrlNull(poster)
-            this.year = year
-        }
+        val poster = selectFirst("div.serieimg img")?.attr("data-src")?.takeIf { it.isNotBlank() }
+            ?: selectFirst("div.serieimg img")?.attr("src")
+        val year = select("div.seriedetails span")
+            .asSequence()
+            .mapNotNull { Regex("""\b((?:19|20)\d{2})\b""").find(it.text())?.groupValues?.get(1)?.toIntOrNull() }
+            .firstOrNull()
+        return newContentSearchResponse(
+            name = title,
+            url = link,
+            type = TvType.Anime,
+            posterUrl = fixUrlNull(poster),
+            year = year,
+        )
     }
 
     private fun cards(document: Element): List<SearchResponse> =
-        document.select("a[href*=/anime/]").mapNotNull { it.toSearchResponse() }
+        document.select("a[href*=/anime/]")
+            .mapNotNull { it.toSearchResponse() }
+            .distinctBy { it.url.trim().trimEnd('/').lowercase() }
 
     // ---------- main page ----------
 
@@ -108,7 +119,9 @@ class LatanimeProvider : MainAPI() {
 
     override suspend fun load(url: String): LoadResponse? {
         val document = app.get(url).document
-        val title = document.selectFirst("h2.mojon3, .col-lg-9 h2")?.text()?.trim()
+        val title = document.selectFirst("h1.h2, .col-lg-9 h1")?.text()?.trim()
+            ?: document.selectFirst("h2.mojon3, .col-lg-9 h2")?.text()?.trim()
+            ?: document.selectFirst("h1")?.text()?.trim()
             ?: document.selectFirst("h2")?.text()?.trim()
             ?: return null
         val poster = document.selectFirst("img.img-fluid2")?.attr("src")?.takeIf { it.isNotBlank() }
@@ -125,18 +138,26 @@ class LatanimeProvider : MainAPI() {
                 ?: episodes
         }
 
-        val episodeList = document.select("a[href*=/ver/]").mapIndexed { index, link ->
-            val href = link.attr("href")
-            val number = Regex("""-episodio-(\d+)""").find(href)?.groupValues?.get(1)?.toIntOrNull()
-                ?: (index + 1)
-            newEpisode(href) {
-                this.name = link.text().trim().substringAfterLast("-episodio-").let { "Episodio $it" }
-                this.season = 1
-                this.episode = number
+        val episodeList = document.select("a[href*=/ver/]")
+            .distinctBy { it.attr("href").trim().trimEnd('/').lowercase() }
+            .mapIndexed { index, link ->
+                val href = link.attr("href")
+                val number = Regex("""-episodio-(\d+)""").find(href)?.groupValues?.get(1)?.toIntOrNull()
+                    ?: (index + 1)
+                newEpisode(href) {
+                    this.name = link.text().trim().substringAfterLast("-episodio-").let { "Episodio $it" }
+                    // Cada anime de este sitio es una temporada independiente.
+                    this.season = 1
+                    this.episode = number
+                }
             }
-        }
 
-        return newTvSeriesLoadResponse(title, url, TvType.Anime, episodeList) {
+        return newContentLoadResponse(
+            name = title,
+            url = url,
+            type = TvType.Anime,
+            episodes = episodeList,
+        ) {
             this.posterUrl = fixUrlNull(poster)
             this.plot = description ?: ""
             this.tags = tags
@@ -229,12 +250,13 @@ class LatanimeProvider : MainAPI() {
         }
         var delivered = false
         for (packed in sources) {
-            val clean = packed.url.substringBefore('?').lowercase()
-            if (!clean.endsWith(".m3u8") && !clean.contains("/m3u8/")) continue
+            if (!packed.isPlaylist) continue
             callback(
                 newExtractorLink(serverName, serverName, packed.url, ExtractorLinkType.M3U8) {
                     this.referer = packed.referer
-                    this.headers = mapOf("User-Agent" to PackedPlayer.DESKTOP_USER_AGENT)
+                    this.headers = packed.headers + mapOf(
+                        "User-Agent" to PackedPlayer.DESKTOP_USER_AGENT,
+                    )
                 },
             )
             delivered = true

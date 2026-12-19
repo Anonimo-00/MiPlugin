@@ -17,7 +17,8 @@ class GnulaProvider : FastApiProvider() {
     override var name = "Gnula"
     override var lang = "es"
     override val hasMainPage = true
-    override val hasChromecastSupport = true
+    // FastApi puede emitir enlaces Vimeos con credenciales y Referer.
+    override val hasChromecastSupport = false
     override val hasDownloadSupport = true
     override val supportedTypes = setOf(
         TvType.Movie,

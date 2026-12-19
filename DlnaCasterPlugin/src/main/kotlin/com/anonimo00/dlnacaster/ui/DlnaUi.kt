@@ -17,6 +17,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import com.anonimo00.dlnacaster.BuildConfig
 import com.anonimo00.dlnacaster.http.LocalHttpServer
 import com.anonimo00.dlnacaster.media.DownloadLibrary
 import com.anonimo00.dlnacaster.media.LocalMedia
@@ -31,7 +32,9 @@ import com.anonimo00.dlnacaster.upnp.UpnpDevice
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -56,27 +59,26 @@ import kotlinx.coroutines.withContext
  * Con el boton pulsado (o con pulsacion larga) se puede elegir tambien uno de
  * los videos ya descargados, sin necesidad de permisos de almacenamiento.
  */
-object DlnaUi {
+class DlnaUi(private val applicationContext: Context) {
 
-    private const val TAG = "DlnaCaster"
+    private val TAG = "DlnaCaster"
 
     /**
-     * Version del plugin, para mostrarla en el dialogo de diagnostico.
+     * Version del plugin, generada por Gradle.
      *
-     * Hay que subirla a mano junto con la de `build.gradle.kts`: sirve para
-     * saber de un vistazo si el movil esta corriendo la ultima version o una
-     * anterior (el texto del dialogo cambia entre versiones).
+     * No se mantiene una constante manual: `BuildConfig.PLUGIN_VERSION` usa
+     * exactamente el mismo numero que el que se publica en `plugins.json`.
      */
-    private const val PLUGIN_VERSION = 13
-
-    /** Contexto de la aplicacion (lo pone el plugin al cargar). */
-    var appContext: Context? = null
+    private val pluginVersion: Int = BuildConfig.PLUGIN_VERSION
 
     /** Marcador del boton ya puesto, para no duplicarlo. */
-    private const val BUTTON_TAG = "com.anonimo00.dlnacaster.button"
+    private val BUTTON_TAG = "com.anonimo00.dlnacaster.button"
 
     /** Servidor HTTP en marcha (se reutiliza entre envios y capitulos). */
     private val server = LocalHttpServer()
+
+    /** Scope gestionado: todas las operaciones quedan canceladas al descargar. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -109,6 +111,8 @@ object DlnaUi {
         var lastName: String,
         /** Url que se le paso al televisor por ultima vez. */
         var lastUrl: String,
+        /** Envio que esta en curso; evita lanzar el mismo capitulo cada 1,5 s. */
+        var pendingKey: String? = null,
         /** true si se debe seguir al reproductor cuando cambia de capitulo. */
         val follow: Boolean,
     )
@@ -144,9 +148,8 @@ object DlnaUi {
         }
     }
 
-    /** Se llama al cargar el plugin: arranca el sondeo. */
-    fun onPluginLoaded(app: Context) {
-        appContext = app
+    /** Se llama al cargar el plugin: intenta engancharse a la pantalla actual. */
+    fun onPluginLoaded() {
         startPolling()
     }
 
@@ -161,31 +164,28 @@ object DlnaUi {
         if (watched?.get() === activity) {
             watched = null
         }
+        stopPolling()
     }
 
     /**
      * Activity actual.
      *
-     * CloudStream guarda la activity activa en `CommonActivity`, asi que se
-     * usa esa (el plugin puede cargarse DESPUES de que la app ya esta
-     * abierta y entonces no llega ningun `onActivityResumed`).
+     * `watched` es la fuente principal. El adaptador de CloudStream solo se
+     * usa como fallback para el caso en que el plugin se carga con la app ya
+     * abierta y no llega ningun `onActivityResumed`.
      */
     private fun currentActivity(): Activity? {
-        val common = runCatching {
-            val clazz = Class.forName("com.lagradost.cloudstream3.CommonActivity")
-            val instance = clazz.getField("INSTANCE").get(null)
-            clazz.getMethod("getActivity").invoke(instance) as? Activity
-        }.getOrNull()
-        if (common != null && !common.isFinishing &&
-            (Build.VERSION.SDK_INT < 17 || !common.isDestroyed)
-        ) {
-            return common
-        }
         val watchedActivity = watched?.get()
         if (watchedActivity != null && !watchedActivity.isFinishing &&
             (Build.VERSION.SDK_INT < 17 || !watchedActivity.isDestroyed)
         ) {
             return watchedActivity
+        }
+        val common = CloudStreamActivityAdapter.currentActivity()
+        if (common != null && !common.isFinishing &&
+            (Build.VERSION.SDK_INT < 17 || !common.isDestroyed)
+        ) {
+            return common
         }
         return null
     }
@@ -193,19 +193,39 @@ object DlnaUi {
     /** Sondeo: coloca el boton y vigila lo que se reproduce. */
     private fun startPolling() {
         if (polling) return
+        // Sin una Activity no hay nada que colocar ni seguir. El sondeo vuelve
+        // a arrancar en `onResume`; asi no queda un Runnable eterno.
+        if (currentActivity() == null) return
         polling = true
         handler.post(pollRunnable)
+    }
+
+    /** Detiene el sondeo y quita el callback pendiente. */
+    private fun stopPolling() {
+        polling = false
+        handler.removeCallbacks(pollRunnable)
     }
 
     private val pollRunnable = object : Runnable {
         override fun run() {
             val activity = currentActivity()
-            if (activity != null) {
-                placeButton(activity)
-                followEpisode(activity)
+            if (activity == null) {
+                stopPolling()
+                return
             }
+            placeButton(activity)
+            followEpisode(activity)
             handler.postDelayed(this, 1_500)
         }
+    }
+
+    /** Libera todos los recursos del plugin. */
+    fun shutdown() {
+        stopPolling()
+        watched = null
+        session = null
+        server.stop()
+        scope.cancel()
     }
 
     /**
@@ -220,12 +240,15 @@ object DlnaUi {
         val current = session ?: return
         if (!current.follow) return
         val source = runCatching { PlayerBridge.currentSource(activity) }.getOrNull() ?: return
-        if (source.key == current.lastKey) return
+        if (source.key == current.lastKey || source.key == current.pendingKey) return
         Log.d(TAG, "Nuevo contenido en el reproductor: ${source.name} -> ${current.device.friendlyName}")
-        val context = appContext ?: activity
-        CoroutineScope(Dispatchers.IO).launch {
-            val result = send(context, current.device, source)
-            withContext(Dispatchers.Main) {
+        val context = applicationContext
+        current.pendingKey = source.key
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    send(context, current.device, source)
+                }
                 if (result.ok) {
                     current.lastKey = source.key
                     current.lastName = source.name
@@ -238,6 +261,8 @@ object DlnaUi {
                 } else {
                     showSendResult(activity, result)
                 }
+            } finally {
+                if (current.pendingKey == source.key) current.pendingKey = null
             }
         }
     }
@@ -423,14 +448,14 @@ object DlnaUi {
      * lo que se esta reproduciendo (o un video descargado).
      */
     fun showDevicePicker(activity: Activity) {
-        val context = appContext ?: activity
+        val context = applicationContext
         val progress = AlertDialog.Builder(activity)
             .setMessage("Buscando televisores DLNA en la red...")
             .setCancelable(false)
             .create()
         progress.show()
 
-        CoroutineScope(Dispatchers.Main).launch {
+        scope.launch {
             val info = withContext(Dispatchers.IO) { search(context) }
             progress.dismiss()
             if (info.devices.isEmpty()) {
@@ -498,6 +523,7 @@ object DlnaUi {
             subnetScanned = fromSubnet.isEmpty(),
             rejected = rejected,
             locations = result.responses.map { "${it.address} -> ${it.location}" }.distinct(),
+            multicastAvailable = result.multicastAvailable,
         )
     }
 
@@ -522,19 +548,27 @@ object DlnaUi {
         val rejected: List<String>,
         /** Cada respuesta SSDP con su url del descriptor. */
         val locations: List<String>,
+        /** true si el host permitio el bloqueo de multicast Wi-Fi. */
+        val multicastAvailable: Boolean,
     )
 
     /** Dialogo cuando no se ha encontrado ningun televisor. */
     private fun showNotFound(activity: Activity, info: ScanInfo) {
-        val wifi = NetworkUtils.isWifiConnected(appContext ?: activity)
-        val ip = NetworkUtils.localIpAddress(appContext ?: activity)
+        val wifi = NetworkUtils.isWifiConnected(applicationContext)
+        val ip = NetworkUtils.localIpAddress(applicationContext)
         val message = buildString {
             append("No se ha encontrado ningun televisor.\n\n")
-            append("Plugin DLNA: v$PLUGIN_VERSION\n")
+            append("Plugin DLNA: v$pluginVersion\n")
             append("Paquetes SSDP recibidos: ${info.packets}\n")
             if (!info.targets.isEmpty()) append("Buscado en: ${info.targets.joinToString(", ")}\n")
             if (info.subnetScanned) append("Subred local revisada: sin descriptores\n")
             append("Wi-Fi del movil: ${if (wifi) "conectado" else "NO conectado"}\n")
+            if (!info.multicastAvailable) {
+                append(
+                    "Multicast Wi-Fi: no disponible en el host; " +
+                        "se ha probado broadcast y barrido de subred\n",
+                )
+            }
             if (ip != null) append("IP del movil: $ip\n")
             if (info.locations.isNotEmpty()) {
                 append("\nRespuestas SSDP (ip -> url del descriptor):\n")
@@ -560,7 +594,7 @@ object DlnaUi {
     /** Pide la IP del televisor y lo busca directamente. */
     private fun askForIp(activity: Activity) {
         val input = EditText(activity).apply {
-            hint = "192.168.1.50"
+            hint = "192.0.2.50"
             inputType = android.text.InputType.TYPE_CLASS_TEXT
             setPadding(
                 (20 * activity.resources.displayMetrics.density).toInt(),
@@ -584,13 +618,13 @@ object DlnaUi {
 
     /** Busca un televisor por IP (SSDP directo y descriptor por HTTP). */
     private fun searchByIp(activity: Activity, ip: String) {
-        val context = appContext ?: activity
+        val context = applicationContext
         val progress = AlertDialog.Builder(activity)
             .setMessage("Buscando en $ip...")
             .setCancelable(false)
             .create()
         progress.show()
-        CoroutineScope(Dispatchers.Main).launch {
+        scope.launch {
             val device = withContext(Dispatchers.IO) {
                 val response = SsdpDiscovery.queryHost(ip)
                 (response?.let { UpnpDescriptor.fetch(it.location, ip, it.server) }
@@ -664,13 +698,13 @@ object DlnaUi {
         source: PlaybackSource,
         follow: Boolean,
     ) {
-        val context = appContext ?: activity
+        val context = applicationContext
         val progress = AlertDialog.Builder(activity)
             .setMessage("Transmitiendo a ${device.friendlyName}...")
             .setCancelable(false)
             .create()
         progress.show()
-        CoroutineScope(Dispatchers.Main).launch {
+        scope.launch {
             val result = withContext(Dispatchers.IO) { send(context, device, source) }
             progress.dismiss()
             showSendResult(activity, result)
@@ -703,11 +737,10 @@ object DlnaUi {
     ): SendResult = when (source) {
         is PlaybackSource.Network -> {
             val mime = LocalMedia.mimeTypeOfUrl(source.url)
-            val set = AvTransportClient.setUri(device, source.url, source.name, null, mime)
-            // Se manda a parar lo anterior: el televisor Samsung bloquea el
-            // transporte mientras carga lo que tenia antes.
-            if (set.ok) runCatching { AvTransportClient.resetTransport(device) }
-            val play = if (set.ok) AvTransportClient.play(device) else set
+            // `cast` hace la secuencia correcta: parar lo anterior, poner la
+            // URI y reproducir. Si se vacia el transporte despues de poner la
+            // URI, el televisor responde "402 Invalid Args" al Play.
+            val (set, play) = AvTransportClient.cast(device, source.url, source.name, null, mime)
             val ok = set.ok && play.ok
             SendResult(
                 ok = ok,
@@ -732,7 +765,13 @@ object DlnaUi {
      * se sabria que paso.
      */
     private fun failReason(set: AvTransportClient.Result, play: AvTransportClient.Result): String =
-        if (!play.ok) play.explain() else set.explain()
+        if (!set.ok) {
+            "no se pudo cargar el video en el televisor (${set.explain()})"
+        } else if (!play.ok) {
+            "el video se cargo, pero el televisor no inicio la reproduccion (${play.explain()})"
+        } else {
+            set.explain()
+        }
     /** Publica la descarga en el servidor local y la manda al televisor. */
     private fun sendLocal(
         context: Context,
@@ -754,16 +793,18 @@ object DlnaUi {
             ?: return SendResult(false, "No se pudo publicar el video en el servidor", null)
         val mediaUrl = server.url(published.mediaPath)
         val subtitleUrl = published.subtitlePath?.let { server.url(it) }
-        val set = AvTransportClient.setUri(
+        // Secuencia correcta: parar lo anterior, poner la URI y reproducir.
+        // Si se vacia el transporte despues de poner la URI, el televisor
+        // responde "402 Invalid Args" al Play.
+        val (set, play) = AvTransportClient.cast(
             device = device,
             mediaUrl = mediaUrl,
             title = source.name,
             subtitleUrl = subtitleUrl,
-            mimeType = media.mimeType,
+            mimeType = media.mimeType(context),
         )
-        val play = if (set.ok) AvTransportClient.play(device) else set
         val ok = set.ok && play.ok
-        Log.d(TAG, "Enviado al TV: $mediaUrl (${media.mimeType})")
+        Log.d(TAG, "Enviado al TV: $mediaUrl (${media.mimeType(context)})")
         return SendResult(
             ok = ok,
             message = if (ok) {
@@ -779,8 +820,8 @@ object DlnaUi {
 
     /** Opcion secundaria: enviar un video ya descargado. */
     private fun pickDownloadedFile(activity: Activity, device: UpnpDevice) {
-        val context = appContext ?: activity
-        CoroutineScope(Dispatchers.Main).launch {
+        val context = applicationContext
+        scope.launch {
             val downloads = withContext(Dispatchers.IO) { DownloadLibrary.list(context) }
             if (downloads.isEmpty()) {
                 AlertDialog.Builder(activity)

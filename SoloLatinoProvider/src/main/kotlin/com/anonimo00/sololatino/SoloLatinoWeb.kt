@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
@@ -25,6 +27,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.File
+import java.lang.ref.WeakReference
 import kotlin.coroutines.resume
 
 /** Error thrown when Cloudflare blocks the request (error 1020). */
@@ -238,8 +241,9 @@ internal object SoloLatinoWeb {
     @Volatile
     private var context: Context? = null
 
+    /** Activity actual, referenciada de forma debil para no retener su ventana. */
     @Volatile
-    private var activity: Activity? = null
+    private var activityRef: WeakReference<Activity>? = null
 
     @Volatile
     private var view: WebView? = null
@@ -490,11 +494,7 @@ internal object SoloLatinoWeb {
     internal suspend fun resetSession() {
         Log.w(TAG, "Se reinicia la sesion del navegador (cookies)")
         withContext(Dispatchers.Main) {
-            view?.let { old ->
-                runCatching { (old.parent as? ViewGroup)?.removeView(old) }
-                runCatching { old.stopLoading() }
-                runCatching { old.destroy() }
-            }
+            view?.let { old -> destroyView(old) }
             view = null
             origin = null
             interceptedStream = null
@@ -534,15 +534,54 @@ internal object SoloLatinoWeb {
 
     /** Saves the Android context needed to create the WebView. */
     fun attach(ctx: Context) {
+        released = false
         if (context == null) context = ctx.applicationContext
         // CloudStream passes the activity, and a WebView only works reliably
-        // when it is part of a window hierarchy.
-        if (activity == null) activity = ctx as? Activity
+        // when it is part of a window hierarchy. La referencia es debil: el
+        // objeto global no debe impedir que la Activity se destruya.
+        (ctx as? Activity)?.let { activityRef = WeakReference(it) }
         if (cacheDir == null) {
             cacheDir = File(ctx.filesDir, "sololatino-cache").apply {
                 runCatching { mkdirs() }
             }
         }
+    }
+
+    /** true cuando el plugin se ha descargado y el navegador debe cerrarse. */
+    @Volatile
+    private var released = false
+
+    /**
+     * Libera el WebView y las referencias a la Activity.
+     *
+     * CloudStream llama a esta funcion desde `beforeUnload()` al recargar o
+     * descargar el plugin. El WebView se destruye siempre en el hilo principal,
+     * que es el unico permitido por Android.
+     */
+    internal fun release() {
+        released = true
+        val old = view
+        view = null
+        activityRef = null
+        origin = null
+        interceptedStream = null
+        interceptedHeaders = emptyMap()
+        forceReload = false
+        cache.clear()
+        if (old == null) return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            destroyView(old)
+        } else {
+            Handler(Looper.getMainLooper()).post { destroyView(old) }
+        }
+    }
+
+    /** Destruye un WebView y lo retira de la ventana. */
+    private fun destroyView(web: WebView) {
+        runCatching { (web.parent as? ViewGroup)?.removeView(web) }
+        runCatching { web.stopLoading() }
+        runCatching { web.loadUrl("about:blank") }
+        runCatching { web.destroy() }
     }
 
     /**
@@ -683,7 +722,8 @@ internal object SoloLatinoWeb {
      */
     private fun attachToWindow(web: WebView) {
         runCatching {
-            val activity = activity ?: return@runCatching
+            val activity = activityRef?.get() ?: return@runCatching
+            if (activity.isFinishing || activity.isDestroyed) return@runCatching
             web.visibility = View.INVISIBLE
             activity.addContentView(
                 web,
@@ -693,6 +733,7 @@ internal object SoloLatinoWeb {
     }
 
     private suspend fun ensureView(): WebView = withContext(Dispatchers.Main) {
+        check(!released) { "El navegador de SoloLatino ya fue liberado" }
         view ?: createView()
     }
 
@@ -1304,13 +1345,25 @@ internal class SoloLatinoBrowser internal constructor() {
         return last
     }
 
-    /** true si el HTML es la pagina de comprobacion de Cloudflare. */
+    /**
+     * true si el HTML es la pagina de comprobacion de Cloudflare.
+     *
+     * No se puede buscar simplemente `challenge-platform`: desde hace un
+     * tiempo Cloudflare inyecta en **todas** las paginas normales del sitio
+     * un script precursor con esa ruta en el src
+     * (`/cdn-cgi/challenge-platform/scripts/precursor/main.js`). Si se toma
+     * por un reto, el DOM de cualquier pagina se descarta y parece vacio.
+     * Solo se consideran las marcas propias de la pagina de espera.
+     */
     private fun isChallenge(body: String): Boolean =
         body.contains("Just a moment") ||
-            body.contains("cf-challenge") ||
-            body.contains("challenge-platform") ||
             body.contains("Checking your browser") ||
-            body.contains("Verificando si eres humano")
+            body.contains("Verificando si eres humano") ||
+            body.contains("cf-browser-verification") ||
+            body.contains("challenge-error-title") ||
+            body.contains("id=\"challenge-running\"") ||
+            body.contains("id=\"challenge-stage\"") ||
+            body.contains("cf-challenge")
 
     /** Says if the loaded page has an element that matches [selector]. */
     private suspend fun hasElement(selector: String): Boolean {

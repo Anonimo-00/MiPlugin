@@ -27,6 +27,15 @@ object DownloadLibrary {
     /** Prefijo de las preferencias internas de CloudStream. */
     private const val PREFERENCES_NAME = "rebuild_preference"
 
+    /** Estados en los que el archivo todavia no es una descarga terminada. */
+    private val INCOMPLETE_STATUSES = setOf(
+        "IsDownloading",
+        "IsPaused",
+        "IsPending",
+        "IsFailed",
+        "IsStopped",
+    )
+
     /** Una descarga lista para enviar al televisor. */
     data class Item(
         val id: Int,
@@ -46,8 +55,19 @@ object DownloadLibrary {
             .getOrNull()
             .orEmpty()
         Log.d(TAG, "Descargas registradas en CloudStream: ${keys.size}")
+        val activeIds = runCatching {
+            VideoDownloadManager.currentDownloads.value
+        }.getOrDefault(emptySet())
         for (key in keys) {
             val id = key.substringAfterLast('/').toIntOrNull() ?: continue
+            // Una descarga activa puede tener un tamaño estable durante unos
+            // segundos. No se ofrece al televisor hasta que CloudStream la da
+            // por terminada.
+            if (id in activeIds) continue
+            val status = runCatching {
+                VideoDownloadManager.downloadStatus[id]?.name
+            }.getOrNull()
+            if (status in INCOMPLETE_STATUSES) continue
             val info = runCatching { VideoDownloadManager.getDownloadFileInfo(context, id) }
                 .getOrNull() ?: continue
             val uri = info.path ?: continue

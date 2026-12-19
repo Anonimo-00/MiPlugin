@@ -3,6 +3,8 @@
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.anonimo00.shared.LinkFilter
 import com.anonimo00.shared.SearchHelper
+import com.anonimo00.shared.newContentLoadResponse
+import com.anonimo00.shared.newContentSearchResponse
 import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.HomePageResponse
 import com.lagradost.cloudstream3.LoadResponse
@@ -17,11 +19,6 @@ import com.lagradost.cloudstream3.mainPageOf
 import com.lagradost.cloudstream3.mapper
 import com.lagradost.cloudstream3.newEpisode
 import com.lagradost.cloudstream3.newHomePageResponse
-import com.lagradost.cloudstream3.newAnimeSearchResponse
-import com.lagradost.cloudstream3.newMovieLoadResponse
-import com.lagradost.cloudstream3.newMovieSearchResponse
-import com.lagradost.cloudstream3.newTvSeriesLoadResponse
-import com.lagradost.cloudstream3.newTvSeriesSearchResponse
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.loadExtractor
@@ -42,7 +39,8 @@ class FlixLatamProvider : MainAPI() {
     override var name = "FlixLatam"
     override var lang = "es"
     override val hasMainPage = true
-    override val hasChromecastSupport = true
+    // Los enlaces finales conservan Referer y cabeceras del extractor.
+    override val hasChromecastSupport = false
     override val hasDownloadSupport = true
     /** La busqueda es una sola peticion: sirve para la busqueda rapida de la app. */
     override val hasQuickSearch = true
@@ -80,22 +78,13 @@ class FlixLatamProvider : MainAPI() {
             ?: return null
         val poster = this.selectFirst("div.poster img")?.attr("src")
         val year = this.selectFirst("div.data span")?.text()?.trim()?.toIntOrNull()
-        return when (urlType(link)) {
-            TvType.TvSeries -> newTvSeriesSearchResponse(title, link, TvType.TvSeries) {
-                this.posterUrl = poster
-                this.year = year
-            }
-
-            TvType.Anime -> newAnimeSearchResponse(title, link, TvType.Anime) {
-                this.posterUrl = poster
-                this.year = year
-            }
-
-            else -> newMovieSearchResponse(title, link, TvType.Movie) {
-                this.posterUrl = poster
-                this.year = year
-            }
-        }
+        return newContentSearchResponse(
+            name = title,
+            url = link,
+            type = urlType(link),
+            posterUrl = poster,
+            year = year,
+        )
     }
 
     private fun cards(document: Element): List<SearchResponse> =
@@ -168,22 +157,19 @@ class FlixLatamProvider : MainAPI() {
             }
         }.filterNotNull()
 
-        return if (url.contains("/pelicula/")) {
-            newMovieLoadResponse(title, url, TvType.Movie, url) {
-                this.posterUrl = poster
-                this.plot = description ?: ""
-                this.tags = tags
-                this.year = year
-                this.score = Score.from(rating, 10)
-            }
-        } else {
-            newTvSeriesLoadResponse(title, url, urlType(url), episodes) {
-                this.posterUrl = poster
-                this.plot = description ?: ""
-                this.tags = tags
-                this.year = year
-                this.score = Score.from(rating, 10)
-            }
+        val type = urlType(url)
+        return newContentLoadResponse(
+            name = title,
+            url = url,
+            type = type,
+            dataUrl = url,
+            episodes = if (type == TvType.Movie) emptyList() else episodes,
+        ) {
+            this.posterUrl = poster
+            this.plot = description ?: ""
+            this.tags = tags
+            this.year = year
+            this.score = Score.from(rating, 10)
         }
     }
 
@@ -231,20 +217,29 @@ class FlixLatamProvider : MainAPI() {
             // pagina del reproductor, igual que en el reproductor del sitio.
             // Un extractor que lance una excepcion (caida del hoster) no
             // puede invalidar los demas servidores: se aislan y se sigue.
+            //
+            // Los enlaces que suelta el extractor se guardan y se entregan
+            // ordenados: el MP4 va primero, porque es el unico que se puede
+            // descargar tal cual (el HLS fMP4 se descarga sin su segmento de
+            // inicializacion y el archivo resultante no lo reproduce ExoPlayer).
+            val extracted = mutableListOf<ExtractorLink>()
             val loaded = try {
                 loadExtractor(
                     link.url,
                     link.referer,
                     subtitleCallback,
-                    linkCallback,
-                )
+                ) { extractedLink -> extracted += extractedLink }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 android.util.Log.w(name, "Fallo al resolver ${link.url}: ${e.message}")
                 false
             }
-            if (!loaded) {
+            val ordered = prioritizeExtractedLinks(extracted)
+            for (extractedLink in ordered) {
+                linkCallback.invoke(extractedLink)
+            }
+            if (!loaded || ordered.isEmpty()) {
                 android.util.Log.w(name, "Ningun extractor pudo resolver ${link.url}")
             }
         }
@@ -272,6 +267,68 @@ class FlixLatamProvider : MainAPI() {
         return null
     }
 }
+
+/**
+ * Prepara los enlaces de un extractor para CloudStream.
+ *
+ * El extractor de Voe entrega el MP4 con el source `Voe MP4`, mientras que sus
+ * playlists HLS usan `Voe`. CloudStream permite priorizar cada source por
+ * separado y, ademas, vuelve a ordenar los enlaces por calidad durante la
+ * descarga. Si el MP4 conserva otro source o una calidad inferior, el HLS
+ * vuelve a colocarse delante aunque el proveedor lo haya entregado primero.
+ *
+ * Aqui se equipara el MP4 con la mejor alternativa: mismo source que sus HLS
+ * y misma calidad maxima disponible. El orden de CloudStream es estable, por
+ * lo que el MP4 conserva la primera posicion y se descarga como fichero
+ * progresivo valido.
+ */
+internal suspend fun prioritizeExtractedLinks(links: List<ExtractorLink>): List<ExtractorLink> {
+    if (links.isEmpty()) return links
+
+    val highestQuality = links.maxOf { it.quality }
+    val normalized = mutableListOf<ExtractorLink>()
+    for (link in links) {
+        if (!link.isDirectMp4()) {
+            normalized += link
+            continue
+        }
+
+        // `source` es inmutable en ExtractorLink, asi que se reconstruye el
+        // enlace conservando todos los datos que necesita el reproductor.
+        normalized += newExtractorLink(
+            source = link.source.withoutMp4Suffix(),
+            name = link.name,
+            url = link.url,
+            type = link.type,
+        ) {
+            this.referer = link.referer
+            this.headers = link.headers
+            this.quality = normalizedDownloadQuality(link.quality, highestQuality)
+            this.extractorData = link.extractorData
+            this.audioTracks = link.audioTracks
+        }
+    }
+
+    return LinkFilter.prioritize(
+        normalized,
+        nameOf = { it.name },
+        urlOf = { it.url },
+        preferMp4ForDownload = true,
+    )
+}
+
+/** Un MP4 progresivo real, no una playlist HLS con extension mp4. */
+private fun ExtractorLink.isDirectMp4(): Boolean =
+    type == ExtractorLinkType.VIDEO &&
+        url.substringBefore('?').substringBefore('#').lowercase().endsWith(".mp4")
+
+/** `Voe MP4` y `Voe` deben compartir la prioridad de source de CloudStream. */
+internal fun String.withoutMp4Suffix(): String =
+    replace(Regex("\\s+MP4$", RegexOption.IGNORE_CASE), "").trim()
+
+/** La calidad del MP4 debe ser equivalente a la mejor alternativa disponible. */
+internal fun normalizedDownloadQuality(quality: Int, highestQuality: Int): Int =
+    maxOf(quality, highestQuality)
 
 /** Tipos de schema.org que contienen los datos de la ficha. */
 private val SCHEMA_TYPES = setOf("Movie", "TVSeries", "TVEpisode", "CreativeWorkSeries")

@@ -11,9 +11,18 @@ import com.lagradost.cloudstream3.plugins.Plugin
  */
 @CloudstreamPlugin
 class HdfullPlugin : Plugin() {
+    private var provider: HdfullProvider? = null
+
     override fun load(context: Context) {
-        val provider = HdfullProvider(context)
-        registerMainAPI(provider)
-        openSettings = { ctx -> provider.openSettings(ctx) }
+        provider?.close()
+        val loadedProvider = HdfullProvider(context)
+        provider = loadedProvider
+        registerMainAPI(loadedProvider)
+        openSettings = { ctx -> loadedProvider.openSettings(ctx) }
+    }
+
+    override fun beforeUnload() {
+        provider?.close()
+        provider = null
     }
 }

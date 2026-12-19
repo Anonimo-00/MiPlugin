@@ -1,7 +1,10 @@
 package com.anonimo00.sololatino
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
+import com.fasterxml.jackson.databind.JsonNode
 import com.anonimo00.shared.SearchHelper
+import com.anonimo00.shared.newContentLoadResponse
+import com.anonimo00.shared.newContentSearchResponse
 import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.HomePageResponse
 import com.lagradost.cloudstream3.LoadResponse
@@ -15,16 +18,12 @@ import com.lagradost.cloudstream3.mainPageOf
 import com.lagradost.cloudstream3.mapper
 import com.lagradost.cloudstream3.newEpisode
 import com.lagradost.cloudstream3.newHomePageResponse
-import com.lagradost.cloudstream3.newAnimeSearchResponse
-import com.lagradost.cloudstream3.newMovieLoadResponse
-import com.lagradost.cloudstream3.newMovieSearchResponse
 import com.lagradost.cloudstream3.newSearchResponseList
-import com.lagradost.cloudstream3.newTvSeriesLoadResponse
-import com.lagradost.cloudstream3.newTvSeriesSearchResponse
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -49,8 +48,11 @@ class SoloLatinoProvider : MainAPI() {
     override var name = "SoloLatino"
     override var lang = "es"
     override val hasMainPage = true
-    override val hasChromecastSupport = true
+    // Los enlaces extraidos conservan Referer y cabeceras del origen.
+    override val hasChromecastSupport = false
     override val hasDownloadSupport = true
+    /** La app puede usar la busqueda directa mientras el usuario escribe. */
+    override val hasQuickSearch = true
     /**
      * La busqueda tarda: hay que arrancar el navegador, cargar la pagina y,
      * si el cupo de peticiones esta lleno, esperar a que se libere.
@@ -98,7 +100,13 @@ class SoloLatinoProvider : MainAPI() {
         val web = tryBrowser(url, waitSelector)
         if (web != null && web.isSuccess) return Jsoup.parse(web.getOrThrow())
         val browserError = web?.exceptionOrNull()?.message
-        val http = runCatching { SoloLatinoNet.requests.get(url).text }
+        val http = try {
+            Result.success(SoloLatinoNet.requests.get(url).text)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
         if (http.isSuccess) {
             val body = http.getOrThrow()
             if (isBlocked(body)) {
@@ -123,23 +131,40 @@ class SoloLatinoProvider : MainAPI() {
         url: String,
         waitSelector: String?,
     ): Result<String>? = withTimeoutOrNull(BROWSER_TIMEOUT_MS) {
-        runCatching { SoloLatinoWeb.withBrowser { it.html(url, waitSelector) } }
+        try {
+            Result.success(SoloLatinoWeb.withBrowser { it.html(url, waitSelector) })
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
     }
 
-    /** Detecta la pagina de bloqueo de Cloudflare. */
+    /** Detecta la pagina de bloqueo o de reto de Cloudflare. */
     private fun isBlocked(body: String): Boolean =
         body.contains("Sorry, you have been blocked") ||
             body.contains("Attention Required! | Cloudflare") ||
-            body.contains("cf-browser-verification")
+            body.contains("cf-browser-verification") ||
+            body.contains("Just a moment") ||
+            body.contains("Checking your browser") ||
+            body.contains("Verificando si eres humano") ||
+            body.contains("id=\"challenge-running\"") ||
+            body.contains("id=\"challenge-stage\"")
 
     /** Traduce la etiqueta de la tarjeta al tipo de contenido de CloudStream. */
     private fun cardType(badge: String?, url: String): TvType = when (badge?.trim()?.lowercase()) {
-        "pelicula" -> TvType.Movie
+        "pelicula", "película" -> TvType.Movie
         "anime" -> TvType.Anime
         "dorama" -> TvType.AsianDrama
-        "dibujos" -> TvType.Cartoon
+        "dibujos", "dibujo", "cartoon" -> TvType.Cartoon
         "serie" -> TvType.TvSeries
-        else -> if (url.contains("/pelicula/")) TvType.Movie else TvType.TvSeries
+        else -> when {
+            url.contains("/pelicula/") -> TvType.Movie
+            url.contains("/anime/") -> TvType.Anime
+            url.contains("/dorama/") -> TvType.AsianDrama
+            url.contains("/dibujo/") -> TvType.Cartoon
+            else -> TvType.TvSeries
+        }
     }
 
     private fun Element.toSearchResult(): SearchResponse? {
@@ -151,22 +176,13 @@ class SoloLatinoProvider : MainAPI() {
         val poster = this.selectFirst("img.card__poster")?.attr("src")
         val year = this.selectFirst("span.card__year")?.text()?.trim()?.toIntOrNull()
         val type = cardType(this.selectFirst("span.card__badge")?.text(), link)
-        return when (type) {
-            TvType.TvSeries -> newTvSeriesSearchResponse(title, link, type) {
-                this.posterUrl = poster
-                this.year = year
-            }
-
-            TvType.Anime -> newAnimeSearchResponse(title, link, type) {
-                this.posterUrl = poster
-                this.year = year
-            }
-
-            else -> newMovieSearchResponse(title, link, type) {
-                this.posterUrl = poster
-                this.year = year
-            }
-        }
+        return newContentSearchResponse(
+            name = title,
+            url = link,
+            type = type,
+            posterUrl = poster,
+            year = year,
+        )
     }
 
     private fun cards(document: Element): List<SearchResponse> =
@@ -220,8 +236,21 @@ class SoloLatinoProvider : MainAPI() {
         if (original.length < 2) return emptyList()
         val direct = searchPage(original, 1)
         return SearchHelper.smartSearch(name, original) { term ->
-            if (term == original) direct
-            else runCatching { searchPage(term, 1) }.getOrDefault(emptyList())
+            if (term == original) {
+                direct
+            } else {
+                try {
+                    searchPage(term, 1)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    android.util.Log.w(
+                        SoloLatinoWeb.TAG,
+                        "Fallo la busqueda alternativa \"$term\": ${error.message}",
+                    )
+                    emptyList()
+                }
+            }
         }
     }
 
@@ -281,24 +310,20 @@ class SoloLatinoProvider : MainAPI() {
             }
         }
 
-        return if (url.contains("/pelicula/")) {
-            newMovieLoadResponse(title, url, TvType.Movie, url) {
-                this.posterUrl = poster
-                this.backgroundPosterUrl = background ?: poster
-                this.plot = description ?: ""
-                this.tags = tags
-                this.year = year
-                this.recommendations = recommendations
-            }
-        } else {
-            newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes) {
-                this.posterUrl = poster
-                this.backgroundPosterUrl = background ?: poster
-                this.plot = description ?: ""
-                this.tags = tags
-                this.year = year
-                this.recommendations = recommendations
-            }
+        val type = cardType(null, url)
+        return newContentLoadResponse(
+            name = title,
+            url = url,
+            type = type,
+            dataUrl = url,
+            episodes = if (type == TvType.Movie) emptyList() else episodes,
+        ) {
+            this.posterUrl = poster
+            this.backgroundPosterUrl = background ?: poster
+            this.plot = description ?: ""
+            this.tags = tags
+            this.year = year
+            this.recommendations = recommendations
         }
     }
 
@@ -347,9 +372,17 @@ class SoloLatinoProvider : MainAPI() {
             coroutineScope {
                 links.filter { it.kind == SoloLatinoKind.EMBED }.map { embed ->
                     async {
-                        val ok = runCatching {
+                        val ok = try {
                             loadExtractor(embed.url, embed.referer, subtitleCallback, callback)
-                        }.getOrDefault(false)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            android.util.Log.w(
+                                SoloLatinoWeb.TAG,
+                                "Fallo el extractor ${embed.name}: ${error.message}",
+                            )
+                            false
+                        }
                         android.util.Log.d(
                             SoloLatinoWeb.TAG,
                             "extractor ${embed.name} (${embed.url.take(60)}) -> $ok",
@@ -365,9 +398,17 @@ class SoloLatinoProvider : MainAPI() {
         val found = coroutineScope {
             links.map { link ->
                 async {
-                    runCatching {
+                    try {
                         loadExtractor(link.url, link.referer, subtitleCallback, callback)
-                    }.getOrDefault(false)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        android.util.Log.w(
+                            SoloLatinoWeb.TAG,
+                            "Fallo el extractor ${link.name}: ${error.message}",
+                        )
+                        false
+                    }
                 }
             }.awaitAll()
         }
@@ -383,14 +424,19 @@ class SoloLatinoProvider : MainAPI() {
     private fun Element.schemaData(): SchemaData? {
         for (block in this.select("script[type=application/ld+json]").map { it.data() }) {
             val tree = runCatching { mapper.readTree(block) }.getOrNull() ?: continue
-            val graph = tree["@graph"] ?: continue
-            val node = graph.find { it["@type"]?.asText() in SCHEMA_TYPES } ?: continue
+            // JSON-LD puede ser un nodo raiz plano, un array o un objeto con
+            // `@graph`. Se recorren las tres formas sin asumir que la ficha
+            // sea siempre el primer elemento del grafo.
+            val node = tree.schemaNodes().firstOrNull { candidate ->
+                candidate.schemaTypes().any { it in SCHEMA_TYPES }
+            } ?: continue
             return SchemaData(
-                name = node["name"]?.asText(),
-                description = node["description"]?.asText(),
-                image = node["image"]?.asText() ?: node["thumbnailUrl"]?.asText(),
-                datePublished = node["datePublished"]?.asText(),
-                genre = node["genre"]?.mapNotNull { it.asText() } ?: emptyList(),
+                name = node["name"]?.textValue(),
+                description = node["description"]?.textValue(),
+                image = node["image"]?.textValues()?.firstOrNull()
+                    ?: node["thumbnailUrl"]?.textValues()?.firstOrNull(),
+                datePublished = node["datePublished"]?.textValue(),
+                genre = node["genre"]?.textValues().orEmpty(),
             )
         }
         return null
@@ -410,6 +456,33 @@ class SoloLatinoProvider : MainAPI() {
          */
         private const val BROWSER_TIMEOUT_MS = 90_000L
     }
+}
+
+/** Nodos JSON-LD que pueden contener la ficha. */
+private fun JsonNode.schemaNodes(): Sequence<JsonNode> = when {
+    isArray -> asSequence().flatMap { it.schemaNodes() }
+    has("@graph") -> get("@graph").schemaNodes()
+    else -> sequenceOf(this)
+}
+
+/** Valores de `@type`, que pueden ser un texto o un array. */
+private fun JsonNode.schemaTypes(): Set<String> = when {
+    isArray -> asSequence().flatMap { it.schemaTypes().asSequence() }.toSet()
+    isTextual -> setOf(asText())
+    isObject -> get("@type")?.schemaTypes().orEmpty()
+    else -> emptySet()
+}
+
+/** Primer texto no vacio de un nodo JSON. */
+private fun JsonNode.textValue(): String? =
+    if (isTextual) asText().trim().takeIf { it.isNotEmpty() } else null
+
+/** Textos de un campo que puede ser una cadena o una lista. */
+private fun JsonNode.textValues(): List<String> = when {
+    isArray -> asSequence().flatMap { it.textValues().asSequence() }.toList()
+    isTextual -> listOf(asText().trim()).filter { it.isNotEmpty() }
+    isObject -> get("url")?.textValues().orEmpty()
+    else -> emptyList()
 }
 
 /** Tipos de schema.org que contienen los datos de la ficha. */

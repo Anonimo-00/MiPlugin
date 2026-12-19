@@ -3,16 +3,17 @@ package com.tuusuario.timefix
 import android.content.Context
 import android.os.Build
 import android.os.Environment
+import android.annotation.SuppressLint
 import android.util.Log
 import java.io.File
 
 /**
- * Localiza la carpeta de descargas de CloudStream.
+ * Localiza una carpeta local de descargas de CloudStream.
  *
- * CloudStream guarda las descargas en `Downloads/CloudStream` (el arbol SAF
- * que elige el usuario). Aqui se busca esa carpeta en el almacenamiento
- * externo publico y, si no esta (o el sistema no la deja leer), en las
- * variantes habituales de la carpeta de descargas.
+ * Esta clase es solo el **respaldo** del vigilante. La fuente principal es
+ * [DownloadRegistry], que conoce la URI real de cada descarga y funciona con
+ * MediaStore y SAF. Aqui seBuscan las carpetas antiguas `Downloads/CloudStream`
+ * y las carpetas locales que se pueden deducir de descargas `file://`.
  *
  * La busqueda es unicamente de lectura: el plugin no pide permisos de
  * almacenamiento porque el `.cs3` no incluye su `AndroidManifest.xml`.
@@ -38,17 +39,10 @@ object DownloadFolder {
                 out += File(external, CLOUDSTREAM)
             }
         }
-        // Carpeta especifica de la app, por si el usuario la eligio ahi.
+        // Carpeta especifica de la app. Solo se acepta su subcarpeta exacta
+        // `CloudStream`; la raiz de filesDir puede contener peliculas ajenas.
         runCatching {
             contextFilesDir?.let { out += File(it, CLOUDSTREAM) }
-            contextFilesDir?.let { out += it }
-        }
-        // Rutas alternativas de almacenamiento, siempre con la subcarpeta de
-        // CloudStream para no tocar descargas ajenas.
-        runCatching {
-            out += File("/sdcard/Download/$CLOUDSTREAM")
-            out += File("/sdcard/Downloads/$CLOUDSTREAM")
-            out += File("/sdcard/$CLOUDSTREAM")
         }
         return out.distinctBy { it.absolutePath }
     }
@@ -60,6 +54,18 @@ object DownloadFolder {
     /** Guarda el contexto para poder buscar la carpeta de la app. */
     fun attach(context: Context) {
         runCatching { contextFilesDir = context.filesDir }
+    }
+
+    /**
+     * Devuelve una carpeta local asociada a las descargas de CloudStream.
+     *
+     * Primero se usa una carpeta real deducida de las URIs `file://` del
+     * registro. Si no hay ninguna, se prueban las carpetas antiguas como
+     * respaldo.
+     */
+    fun resolve(context: Context): File? {
+        attach(context)
+        return resolve()
     }
 
     /**
@@ -82,6 +88,7 @@ object DownloadFolder {
     }
 
     /** true si esta version de Android puede tener la carpeta publica. */
+    @get:SuppressLint("AnnotateVersionCheck")
     val supportsPublicDownloads: Boolean
         get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
 }

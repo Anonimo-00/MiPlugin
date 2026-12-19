@@ -3,6 +3,8 @@
 import android.util.Base64
 import android.util.Log
 import com.anonimo00.shared.SearchHelper
+import com.anonimo00.shared.newContentLoadResponse
+import com.anonimo00.shared.newContentSearchResponse
 import com.lagradost.cloudstream3.Actor
 import com.lagradost.cloudstream3.ActorData
 import com.lagradost.cloudstream3.HomePageList
@@ -18,14 +20,9 @@ import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.fixUrlNull
 import com.lagradost.cloudstream3.mainPageOf
-import com.lagradost.cloudstream3.newAnimeSearchResponse
 import com.lagradost.cloudstream3.newEpisode
 import com.lagradost.cloudstream3.newHomePageResponse
-import com.lagradost.cloudstream3.newMovieLoadResponse
-import com.lagradost.cloudstream3.newMovieSearchResponse
 import com.lagradost.cloudstream3.newSearchResponseList
-import com.lagradost.cloudstream3.newTvSeriesLoadResponse
-import com.lagradost.cloudstream3.newTvSeriesSearchResponse
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.loadExtractor
@@ -59,7 +56,8 @@ class PelisPlusHDProvider : MainAPI() {
     override var name = "PelisPlusHD"
     override var lang = "es"
     override val hasMainPage = true
-    override val hasChromecastSupport = true
+    // El extractor final necesita Referer; Chromecast no lo reenvia.
+    override val hasChromecastSupport = false
     override val hasDownloadSupport = true
     /** La busqueda es una sola peticion: sirve para la busqueda rapida de la app. */
     override val hasQuickSearch = true
@@ -123,25 +121,14 @@ class PelisPlusHDProvider : MainAPI() {
         val year = this.selectFirst("span.year")?.text()?.trim()?.toIntOrNull()
         val score = this.selectFirst(".card-hover-rating")?.text()?.trim()?.toScore()
         val type = urlType(link)
-        return when (type) {
-            TvType.TvSeries -> newTvSeriesSearchResponse(title, link, type) {
-                this.posterUrl = fixUrlNull(poster)
-                this.year = year
-                this.score = score
-            }
-
-            TvType.Anime -> newAnimeSearchResponse(title, link, type) {
-                this.posterUrl = fixUrlNull(poster)
-                this.year = year
-                this.score = score
-            }
-
-            else -> newMovieSearchResponse(title, link, type) {
-                this.posterUrl = fixUrlNull(poster)
-                this.year = year
-                this.score = score
-            }
-        }
+        return newContentSearchResponse(
+            name = title,
+            url = link,
+            type = type,
+            posterUrl = fixUrlNull(poster),
+            year = year,
+            score = score,
+        )
     }
 
     private fun cards(document: Element): List<SearchResponse> =
@@ -169,10 +156,17 @@ class PelisPlusHDProvider : MainAPI() {
     override suspend fun search(query: String): List<SearchResponse> =
         SearchHelper.smartSearch(name, query) { searchPage(it, 1) }
 
-    /** La plantilla actual devuelve todos los resultados en una sola pagina. */
+    /**
+     * La plantilla actual devuelve todos los resultados en una sola pagina.
+     *
+     * Aun asi, todas las paginas usan el mismo ranking, deduplicado y cache de
+     * alias. Asi, si el sitio recupera la paginacion en una version posterior,
+     * la vista de busqueda no cambia de orden al pasar de pagina.
+     */
     override suspend fun search(query: String, page: Int): SearchResponseList? {
-        val list = if (page == 1) SearchHelper.smartSearch(name, query) { searchPage(it, 1) }
-                   else searchPage(query, page)
+        val list = SearchHelper.smartSearch(name, query) { term ->
+            searchPage(term, page)
+        }
         return newSearchResponseList(list, hasNext = false)
     }
 
@@ -215,7 +209,9 @@ class PelisPlusHDProvider : MainAPI() {
             ?.filter { it.isNotBlank() }
             .orEmpty()
 
-        val parsedEpisodes = if (url.contains("/serie/")) {
+        // Las fichas de anime tienen la misma estructura de temporadas que las
+        // series. Limitarlo a `/serie/` dejaba los animes sin episodios.
+        val parsedEpisodes = if (urlType(url) != TvType.Movie) {
             parseEpisodes(document)
         } else {
             emptyList()
@@ -228,24 +224,20 @@ class PelisPlusHDProvider : MainAPI() {
             }
         }
 
-        return if (url.contains("/pelicula/")) {
-            newMovieLoadResponse(title, url, TvType.Movie, url) {
-                this.posterUrl = fixUrlNull(poster)
-                this.plot = description ?: ""
-                this.tags = tags
-                this.year = year
-                this.score = score
-                this.actors = actors.map { ActorData(Actor(it)) }
-            }
-        } else {
-            newTvSeriesLoadResponse(title, url, urlType(url), episodes) {
-                this.posterUrl = fixUrlNull(poster)
-                this.plot = description ?: ""
-                this.tags = tags
-                this.year = year
-                this.score = score
-                this.actors = actors.map { ActorData(Actor(it)) }
-            }
+        val type = urlType(url)
+        return newContentLoadResponse(
+            name = title,
+            url = url,
+            type = type,
+            dataUrl = url,
+            episodes = if (type == TvType.Movie) emptyList() else episodes,
+        ) {
+            this.posterUrl = fixUrlNull(poster)
+            this.plot = description ?: ""
+            this.tags = tags
+            this.year = year
+            this.score = score
+            this.actors = actors.map { ActorData(Actor(it)) }
         }
     }
 
@@ -444,7 +436,6 @@ class PelisPlusHDProvider : MainAPI() {
     }
 
     companion object {
-        private const val SEARCH_PAGE_SIZE = 40
         private val NUUPLOAD_ARRAY_REGEX = Regex("""var\s+\w+\s*=\s*(\[[^\]]+\]);""")
         private val NUUPLOAD_OFFSET_REGEX = Regex(
             """String\.fromCharCode\(parseInt\(atob\(value\)\.replace\(/\D/g,''\)\)\s*-\s*(\d+)\)""",

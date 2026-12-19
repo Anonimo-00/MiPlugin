@@ -34,6 +34,8 @@ object PackedPlayer {
         val url: String,
         /** Pagina que debe enviarse como `Referer`. */
         val referer: String,
+        /** Cabeceras adicionales obligatorias para descargar el stream. */
+        val headers: Map<String, String> = emptyMap(),
     ) {
         /** true si la URL es una playlist HLS con extension `.m3u8`. */
         val isM3u8: Boolean
@@ -121,6 +123,14 @@ object PackedPlayer {
                 put("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             },
         )
+        // Los mirrors de VidHide han pasado del player `P.A.C.K.E.R.` a una
+        // SPA. `response.url` es la URL final despues de la redireccion, que
+        // es la que lleva el slug y el hostname usados para descifrar el HLS.
+        val finalUrl = response.url
+        Log.d(TAG, "HTTP $playerUrl -> $finalUrl")
+        if (VidHighPlayer.matches(finalUrl)) {
+            return VidHighPlayer.resolve(finalUrl, referer)
+        }
         val sources = sources(response.text, playerUrl)
         Log.i(
             TAG,

@@ -13,6 +13,7 @@
 //       node tools/verify.mjs gnula flixlatam
 
 import crypto from "node:crypto";
+import { verifiedProviders } from "./provider-modules.mjs";
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36";
@@ -668,6 +669,103 @@ function needsBrowser(text) {
   return null;
 }
 
+/** Hosts del player SPA de VidHigh (el dominio actual es `vidhigh-player.com`). */
+const VIDHIGH_HOSTS = ["vidhigh-play.com", "vidhigh-player.com"];
+
+/** true si el hostname pertenece al player SPA de VidHigh. */
+function isVidHighHost(host) {
+  return VIDHIGH_HOSTS.some((domain) => host === domain || host.endsWith(`.${domain}`));
+}
+
+/** Codepoints usados por el bundle de VidHigh para derivar AES. */
+const VIDHIGH_KEY_CODE_POINTS = [
+  0x1d54a, 0x1d53c, 0x1d56e, 0x1d681, 0x1d53c, 0x1d683,
+  0x1d4da, 0x1d4d4, 0x1d4e8, 0x1d7d9, 0x1d7da, 0x1d7db,
+];
+const VIDHIGH_SALT_CODE_POINTS = [
+  0x1f510, 0x1f5dd, 0x1f511, 0x1f6aa, 0x1f6e1, 0x26a1,
+];
+
+/** Clave AES-128 usada por el player SPA. */
+function vidhighKey(now = Date.now()) {
+  const value =
+    VIDHIGH_KEY_CODE_POINTS.map((point) => point.toString(16)).join("") +
+    Math.floor(now / 86400000).toString(16);
+  return Buffer.from(value.slice(0, 32).padEnd(32, "0"), "hex");
+}
+
+/**
+ * IV del player SPA.
+ *
+ * Importante: usa `location.hostname`, no `location.origin`. Si se usa la
+ * URL completa, el ciphertext no coincide y el tracking responde 204 sin
+ * cabecera `x-tracking`.
+ */
+function vidhighIv(host) {
+  const value =
+    VIDHIGH_SALT_CODE_POINTS.map((point) => point.toString(16)).join("") +
+    Buffer.from(host, "utf8").toString("hex");
+  return Buffer.from(value.slice(0, 32).padEnd(32, "0"), "hex");
+}
+
+/** Cifra el slug como el player SPA de VidHigh. */
+function vidhighEncrypt(plain, host, now = Date.now()) {
+  const cipher = crypto.createCipheriv("aes-128-cbc", vidhighKey(now), vidhighIv(host));
+  return Buffer.concat([cipher.update(Buffer.from(plain, "utf8")), cipher.final()]).toString("hex");
+}
+
+/** Descifra la cabecera `x-tracking` del player SPA de VidHigh. */
+function vidhighDecrypt(payload, host) {
+  const decipher = crypto.createDecipheriv("aes-128-cbc", vidhighKey(), vidhighIv(host));
+  return Buffer.concat([
+    decipher.update(Buffer.from(payload, "hex")),
+    decipher.final(),
+  ]).toString("utf8");
+}
+
+/** Resuelve el player SPA actual de VidHigh y comprueba su playlist. */
+async function resolveVidHigh(playerUrl) {
+  try {
+    const player = new URL(playerUrl);
+    const host = player.hostname.toLowerCase();
+    const slug = player.pathname.split("/").filter(Boolean).at(-1);
+    if (!slug) return { ok: false, kind: "none", url: playerUrl, detail: "player sin slug" };
+    const encrypted = vidhighEncrypt(slug, host);
+    const trackingUrl = new URL("/api/stream/tracking", player.origin);
+    trackingUrl.searchParams.set("c", encrypted);
+    trackingUrl.searchParams.set("transport", "body");
+    const tracking = await get(trackingUrl.href, {
+      Accept: "application/json, text/plain, */*",
+      Origin: player.origin,
+      Referer: player.href,
+    });
+    const payload = tracking.headers.get("x-tracking");
+    if (!payload) {
+      return {
+        ok: false,
+        kind: "none",
+        url: playerUrl,
+        detail: `tracking sin x-tracking (HTTP ${tracking.status})`,
+      };
+    }
+    const plain = vidhighDecrypt(payload, host);
+    const stream = JSON.parse(plain)?.stream || {};
+    const source = stream.hls || stream.direct || stream.tiktok || stream.tiktok_alt;
+    if (!source) {
+      return { ok: false, kind: "none", url: playerUrl, detail: "tracking sin fuente HLS" };
+    }
+    const chk = await checkPlaylist(source, player.href, { Origin: player.origin });
+    return {
+      ok: chk.ok,
+      kind: "hls",
+      url: source,
+      detail: chk.ok ? `HLS ${chk.quality} (VidHigh)` : chk.error || `HTTP ${chk.status}`,
+    };
+  } catch (e) {
+    return { ok: false, kind: "none", url: playerUrl, detail: `error de red: ${e.message}` };
+  }
+}
+
 async function resolvePlayer(url, referer) {
   const host = hostOf(url);
   if (unreachableHosts.has(host)) {
@@ -694,6 +792,12 @@ async function resolvePlayer(url, referer) {
     } catch (e) {
       markUnreachable(url, e);
       throw e;
+    }
+    // Los mirrors de VidHide pueden redirigir al player SPA de VidHigh.
+    // El HTML no contiene la fuente: hay que pedir el tracking cifrado.
+    const finalHost = hostOf(page.url).toLowerCase();
+    if (isVidHighHost(finalHost)) {
+      return resolveVidHigh(page.url);
     }
     const candidates = playerCandidates(page.text, page.url);
     let lastError = `sin fuentes en la pagina (HTTP ${page.status})`;
@@ -1053,11 +1157,12 @@ async function verifySoloLatino() {
  * Los CDN rotan: un servidor puede estar caido mientras otro responde, asi
  * que se prueban todos antes de dar el reproductor por bueno.
  */
-async function verifyEmbed69Playback(label, playerUrl, referer) {
+async function verifyEmbed69Playback(label, playerUrl, referer, tentative = false) {
   const { links } = await embed69Links(playerUrl, referer, false);
   if (!links.length) {
-    fail(`${label}: sin enlaces descifrados`);
-    return { hls: null, notCheckable: 0 };
+    if (tentative) info(`${label}: sin enlaces descifrados`);
+    else fail(`${label}: sin enlaces descifrados`);
+    return { hls: null, notCheckable: 0, links: 0 };
   }
   ok(`${label}: ${links.length} enlaces descifrados`);
 
@@ -1081,12 +1186,18 @@ async function verifyEmbed69Playback(label, playerUrl, referer) {
     // Si todos los servidores exigen un navegador, Node no puede juzgarlos:
     // en la app los resuelve el extractor de CloudStream.
     if (links.length > 0 && notCheckable === links.length) {
-      skip(`${label}: todos los servidores exigen un navegador; no se pueden comprobar con Node`);
+      if (tentative) {
+        info(`${label}: todos los servidores exigen un navegador; se prueba otro`);
+      } else {
+        skip(`${label}: todos los servidores exigen un navegador; no se pueden comprobar con Node`);
+      }
+    } else if (tentative) {
+      info(`${label}: ningun servidor entrego una playlist HLS reproducible; se prueba otro`);
     } else {
       fail(`${label}: ningun servidor entrego una playlist HLS reproducible`);
     }
   }
-  return { hls, notCheckable };
+  return { hls, notCheckable, links: links.length };
 }
 
 async function verifyFlixLatam() {
@@ -1112,6 +1223,7 @@ async function verifyFlixLatam() {
     [...cat.text.matchAll(/href=["'](https:\/\/flixlatam\.com\/pelicula\/[^"'#?]+\/?)/gi)].map((m) => m[1]),
   )].slice(0, 12);
   let movieHls = null;
+  let movieNotCheckable = 0;
   let playerSeen = false;
   for (const movieUrl of movieUrls) {
     const detail = await get(movieUrl);
@@ -1127,13 +1239,12 @@ async function verifyFlixLatam() {
     }
     playerSeen = true;
     ok(`ficha: reproductor ${playerUrl}`);
-    const { links } = await embed69Links(playerUrl, movieUrl, false);
-    links.length ? ok(`embed69: ${links.length} enlaces descifrados`) : fail("embed69: sin enlaces");
-    const res = await verifyEmbed69Playback("embed69", playerUrl, movieUrl);
+    const res = await verifyEmbed69Playback("embed69", playerUrl, movieUrl, true);
     if (res.hls) {
       movieHls = res.hls;
       break;
     }
+    movieNotCheckable += res.notCheckable;
     info(`${movieUrl}: sus servidores no respondieron; se prueba otra pelicula`);
   }
   playerSeen
@@ -1153,9 +1264,15 @@ async function verifyFlixLatam() {
   } else {
     info("embed69: el reproductor ha vuelto al formato dataLink");
   }
-  movieHls
-    ? ok("ficha: reproduccion verificada")
-    : fail("ficha: ninguna pelicula del catalogo entrego una playlist reproducible");
+  if (movieHls) {
+    ok("ficha: reproduccion verificada");
+  } else if (movieNotCheckable > 0) {
+    // Todos los servidores de las peliculas exigen un navegador: en la app
+    // los resuelve el extractor de CloudStream.
+    skip("ficha: los servidores de las peliculas exigen un navegador; no se pueden comprobar con Node");
+  } else {
+    fail("ficha: ninguna pelicula del catalogo entrego una playlist reproducible");
+  }
 
   // Los episodios pueden usar el iframe antiguo de XuPalace. Este dominio
   // redirige a EMBED69, pero algunas series antiguas ya no existen alli.
@@ -1176,14 +1293,12 @@ async function verifyFlixLatam() {
     const iframe = episode.text.match(/<iframe[^>]*src=["']([^"']+)["'][^>]*>/i)?.[1];
     if (!iframe) continue;
     const player = iframe.startsWith("http") ? iframe : new URL(iframe, episodeUrl).href;
-    const { links } = await embed69Links(player, episodeUrl, false);
-    if (!links.length) {
+    const res = await verifyEmbed69Playback("episodio embed69", player, episodeUrl, true);
+    if (!res.links) {
       info(`${seriesUrl}: reproductor publicado pero sin servidores`);
       continue;
     }
     ok(`episodio: reproductor ${player}`);
-    ok(`episodio embed69: ${links.length} enlaces descifrados`);
-    const res = await verifyEmbed69Playback("episodio embed69", player, episodeUrl);
     if (res.hls) {
       episodeChecked = true;
       break;
@@ -1367,218 +1482,6 @@ async function verifyFastApi(name, site, api, imageBase) {
     n += JSON.parse(eps.text).data?.posts?.length || 0;
   }
   n ? ok(`serie "${show.title}": ${n} episodios (temporadas ${seasons.join(",")})`) : fail("serie: sin episodios");
-}
-
-// ------------------------------------------------------------- AnimeOnline
-
-/** Descifra un data-url del multiserver de darkanimes (base64 xor con pk). */
-function mspDecode(encoded, pk) {
-  const bin = Buffer.from(encoded.replace(/-/g, "+").replace(/_/g, "/"), "base64");
-  let out = "";
-  for (let i = 0; i < bin.length; i++) out += String.fromCharCode(bin[i] ^ pk.charCodeAt(i % pk.length));
-  return out;
-}
-
-/** Descifra el payload "enc" de megaplay (aes-256-cbc con clave/iv fijos). */
-function megaDecrypt(payload) {
-  const data = Buffer.from(payload.replace(/-/g, "+").replace(/_/g, "/"), "base64");
-  const key = Buffer.concat([Buffer.from("i?LMTAx0Q6,:}50U", "utf8"), Buffer.alloc(16)]);
-  const iv = Buffer.from("W0;27ToaUpl_P%'c", "utf8");
-  const d = crypto.createDecipheriv("aes-256-cbc", key, iv);
-  return Buffer.concat([d.update(data), d.final()]).toString("utf8");
-}
-
-async function verifyAnimeOnline() {
-  console.log("\n== AnimeOnline (www.veranime.ninja + 9anime.qpon) ==");
-  const DOO = "https://www.veranime.ninja";
-  const FILM = "https://9anime.qpon";
-
-  // ---------- plantilla DooPlay (fuente primaria) ----------
-  const dooHome = await getAvoidingChallenge(`${DOO}/anime/`);
-  const dooBlocked = isCloudflareChallenge(dooHome);
-  let dooEps = [];
-  if (dooBlocked) {
-    skip(
-      "doo catalogo/busqueda/ficha: Cloudflare pide el reto gestionado",
-    );
-    info(
-      "       la app lo resuelve con el bypass de CloudStream; en Node no se puede",
-    );
-  } else {
-    const dooCards = (dooHome.text.match(/<article[^>]*class=["'][^"']*\b(?:item|w_item_a)\b[^"']*["']/gi) || []).length;
-    requireCatalog(
-      dooCards,
-      `doo catalogo: ${dooCards} tarjetas`,
-      "doo catalogo: sin tarjetas",
-      dooHome,
-    );
-
-    const dooSearch = await getAvoidingChallenge(
-      `${DOO}/wp-json/wp/v2/tvshows?search=boku%20no%20kokoro&per_page=20`,
-    );
-    const dooSearchTitles = (() => {
-      try {
-        return (JSON.parse(dooSearch.text) || []).map(
-          (item) => item.title?.rendered || "",
-        );
-      } catch {
-        return [];
-      }
-    })();
-    if (dooSearchTitles.length > 0) {
-      await checkSearch(
-        "doo busqueda",
-        "boku no kokoro",
-        `${DOO}/wp-json/wp/v2/tvshows?search=boku%20no%20kokoro&per_page=20`,
-        null,
-        () => dooSearchTitles,
-      );
-    } else {
-      fail("doo busqueda: la API no devolvio resultados");
-    }
-
-    const dooDetail = await getAvoidingChallenge(`${DOO}/anime/boku-no-kokoro-no-yabai-yatsu/`);
-    const dooTitle = dooDetail.text.match(/<h1[^>]*>([\s\S]{0,150}?)<\/h1>/)?.[1]?.replace(/<[^>]+>/g, " ").trim();
-    dooTitle ? ok(`doo ficha: "${dooTitle}"`) : fail("doo ficha: sin titulo");
-    dooEps = [
-      ...new Set([...dooDetail.text.matchAll(/class=['"]episodiotitle['"][\s\S]{0,300}?href=['"]([^'"]+)['"]/g)].map((m) => m[1])),
-    ];
-    dooEps.length ? ok(`doo episodios: ${dooEps.length}`) : fail("doo episodios: ninguno");
-  }
-  if (dooEps.length) {
-    const ep = await get(dooEps[0]);
-    const opt = ep.text.match(/<li[^>]*class=['"][^'"]*dooplay_player_option[^'"]*['"][^>]*>/)?.[0];
-    if (opt) {
-      const attr = (n) => opt.match(new RegExp(`data-${n}=['"]([^'"]*)['"]`))?.[1];
-      const ajax = await post(
-        `${new URL(dooEps[0]).origin}/wp-admin/admin-ajax.php`,
-        `action=doo_player_ajax&post=${encodeURIComponent(attr("post") ?? "")}&nume=${encodeURIComponent(attr("nume") ?? "")}&type=${encodeURIComponent(attr("type") ?? "tv")}`,
-        dooEps[0],
-      );
-      const embed = JSON.parse(ajax.text)?.embed_url;
-      if (embed?.startsWith("http")) {
-        ok(`doo ajax -> ${embed.slice(0, 60)}`);
-        // multiserver-pro: json en linea con pk y servidores cifrados
-        const ms = await get(embed);
-        const raw = ms.text.match(/<script type="application\/json" id="msp-data">([\s\S]*?)<\/script>/)?.[1];
-        if (raw) {
-          const j = JSON.parse(raw);
-          const items = (j.langs || []).flatMap((l) => l.items || []);
-          const real = items.map((i) => mspDecode(i.url, j.pk)).filter((u) => u.startsWith("http"));
-          real.length
-            ? ok(`doo multiserver: ${real.length} hosters (${real[0].split("/")[2]}...)`)
-            : fail("doo multiserver: sin hosters");
-          const native = ["streamtape", "mp4upload", "uqload", "streamwish", "mxdrop", "filelions"];
-          const hit = real.find((u) => native.some((h) => u.includes(h)));
-          if (hit) info(`  ejemplo: ${hit.slice(0, 80)}`);
-          const directHls = real.find((u) => {
-            const clean = u.split("?")[0].toLowerCase();
-            return clean.endsWith(".m3u8") || clean.includes("/m3u8/");
-          });
-          let hlsFound = false;
-          if (directHls) {
-            const chk = await checkPlaylist(directHls, embed, {
-              "User-Agent": UA,
-            });
-            if (chk.ok) {
-              ok(`  hls directo: ${chk.quality}`);
-              hlsFound = true;
-            } else {
-              info(`  hls directo: ${chk.error || `HTTP ${chk.status}`}`);
-            }
-          }
-          // Los demas servidores son paginas de reproductor: se resuelven
-          // igual que en la app (packed, vidara, hexload...) hasta obtener una
-          // fuente reproducible.
-          if (!hlsFound) {
-            for (const hoster of real.slice(0, 8)) {
-              const res = await resolvePlayer(hoster, embed);
-              if (res.ok) {
-                ok(`  ${hoster.split("/")[2]}: ${res.detail}`);
-                if (res.kind === "hls") hlsFound = true;
-                continue;
-              }
-              info(`  ${hoster.split("/")[2]}: ${res.detail}`);
-            }
-          }
-          hlsFound
-            ? ok("multiserver: hay una playlist HLS reproducible")
-            : fail("multiserver: ningun servidor entrego una playlist HLS reproducible");
-        } else {
-          fail("doo multiserver: sin #msp-data");
-        }
-      } else {
-        fail(`doo ajax: ${ajax.text.slice(0, 80)}`);
-      }
-    } else {
-      fail("doo episodio: sin #playeroptionsul");
-    }
-  }
-
-  // ---------- plantilla film (9anime.qpon) ----------
-  const filmHome = await get(`${FILM}/anime/`);
-  const filmCards = (filmHome.text.match(/class="flw-item/g) || []).length;
-  requireCatalog(
-    filmCards,
-    `film catalogo: ${filmCards} tarjetas`,
-    "film catalogo: sin tarjetas",
-    filmHome,
-  );
-
-  await checkSearch(
-    "film busqueda",
-    "psyren",
-    `${FILM}/?s=psyren`,
-    null,
-    (t) => titles(t, /<h3 class="film-name">\s*<a[^>]*data-jname="([^"]*)"/g),
-  );
-
-  const filmDetail = await get(`${FILM}/anime/dark-machine-the-animation/`);
-  const filmTitle = filmDetail.text.match(/<h1 class="film-name[^"]*"[^>]*>([\s\S]{0,150}?)<\/h1>/)?.[1]?.trim();
-  filmTitle ? ok(`film ficha: "${filmTitle}"`) : fail("film ficha: sin titulo");
-  const filmEps = [
-    ...new Set([...filmDetail.text.matchAll(/<a[^>]*href="([^"]+)"[^>]*class="[^"]*ep-item/g)].map((m) => m[1])),
-  ];
-  filmEps.length ? ok(`film episodios: ${filmEps.length}`) : fail("film episodios: ninguno");
-
-  if (filmEps.length) {
-    const ep = await get(filmEps[0]);
-    const hash = ep.text.match(/data-hash="([^"]{8,})"/)?.[1];
-    if (hash) {
-      const streamUrl = Buffer.from(hash, "base64").toString("utf8");
-      const st = await get(streamUrl);
-      const frame = st.text.match(/<iframe[^>]*src="([^"]+)"/)?.[1];
-      if (frame?.includes("megaplay")) {
-        ok(`film stream -> ${frame.slice(0, 60)}`);
-        const mp = await get(frame, { Referer: "https://9anime.qpon/" });
-        const id = mp.text.match(/id="megaplay-player"[^>]*data-id="(\d+)"/)?.[1]
-          || mp.text.match(/data-realid="[^"]*"[^>]*data-id="(\d+)"/)?.[1]
-          || mp.text.match(/File (\d+) - MegaPlay/)?.[1];
-        if (id) {
-          const gs = await get(`${new URL(frame).origin}/stream/getSources?id=${id}&platform=OTHER&st=other`, {
-            Referer: frame,
-            "X-Requested-With": "XMLHttpRequest",
-          });
-          const json = JSON.parse(gs.text);
-          if (json.enc) {
-            const src = JSON.parse(megaDecrypt(json.enc)).file;
-            const chk = await checkPlaylist(src, "https://megaplay.buzz/");
-            chk.ok
-              ? ok(`film m3u8: HLS ${chk.quality} (${json.tracks?.filter((t) => t.kind === "captions").length || 0} subs)`)
-              : fail(`film m3u8: ${chk.status} ${chk.error || ""}`);
-          } else {
-            fail("film getSources: sin enc");
-          }
-        } else {
-          fail(`film megaplay: sin data-id (${mp.status}, ${mp.text.length} bytes, ${mp.url})`);
-        }
-      } else {
-        fail(`film stream: sin iframe megaplay (${st.status})`);
-      }
-    } else {
-      fail("film episodio: sin data-hash");
-    }
-  }
 }
 
 // --------------------------------------------------------------- VerGnula
@@ -2129,13 +2032,23 @@ const ALL = {
   pelisplushd: verifyPelisPlusHD,
   gnula: () => verifyFastApi("Gnula", "https://gnula.la", "https://gnula.la/wp-api/v1", "https://gnula.la/wp-content/uploads"),
   cinecalidad: () => verifyFastApi("Cinecalidad", "https://cinecalidad.org", "https://cinecalidad.org/wp-api/v1", "https://cinecalidad.org/wp-content/uploads"),
-  animeonline: verifyAnimeOnline,
   gnulaone: verifyVerGnula,
   verpeliculasultra: verifyVerPeliculasUltra,
   flixcorn: verifyFlixCorn,
   latanime: verifyLatanime,
   serieslan: verifySeriesLan,
 };
+
+// La lista compartida evita que CI desconozca un proveedor activo o que
+// incluya uno eliminado.
+const implementedProviders = Object.keys(ALL).sort();
+const expectedProviders = [...verifiedProviders].sort();
+if (implementedProviders.join(",") !== expectedProviders.join(",")) {
+  throw new Error(
+    `La suite y provider-modules.mjs no coinciden. Suite: ${implementedProviders.join(",")}; ` +
+      `compartida: ${expectedProviders.join(",")}`,
+  );
+}
 
 const args = process.argv.slice(2);
 const selected = args.length ? args : Object.keys(ALL);

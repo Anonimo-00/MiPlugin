@@ -179,21 +179,36 @@ class LocalHttpServer {
                 val headers = readHeaders(input)
                 val path = rawPath.substringBefore("?")
                 if (method != "GET" && method != "HEAD") {
-                    sendSimple(output, 405, "Method Not Allowed", "text/plain; charset=utf-8", "")
-                    return
-                }
-                if (path == CATALOG_PATH) {
-                    sendCatalog(output, method == "HEAD")
-                    return
-                }
-                val published = routes[path]
-                if (published == null) {
-                    sendSimple(output, 404, "Not Found", "text/plain; charset=utf-8", "No encontrado")
+                    sendSimple(
+                        output, 405, "Method Not Allowed", "text/plain; charset=utf-8",
+                        "", headOnly = method == "HEAD",
+                    )
                     return
                 }
                 val ctx = context
+                if (path == CATALOG_PATH) {
+                    sendCatalog(output, ctx, method == "HEAD")
+                    return
+                }
+                // El televisor puede pedir la ruta tal cual se le dio o
+                // codificada (`%5F` en vez de `_`, UTF-8 en los acentos...):
+                // se buscan las dos formas para no contestar un 404 por culpa
+                // de la codificacion (el TV responde entonces "716 Resource
+                // not found" y despues "402 Invalid Args" al Play).
+                val published = routes[path] ?: routes[decodePath(path)]
+                if (published == null) {
+                    Log.w(TAG, "Peticion $method $rawPath -> 404 (ruta no publicada)")
+                    sendSimple(
+                        output, 404, "Not Found", "text/plain; charset=utf-8",
+                        "No encontrado", headOnly = method == "HEAD",
+                    )
+                    return
+                }
                 if (ctx == null) {
-                    sendSimple(output, 500, "Internal Server Error", "text/plain; charset=utf-8", "")
+                    sendSimple(
+                        output, 500, "Internal Server Error", "text/plain; charset=utf-8",
+                        "", headOnly = method == "HEAD",
+                    )
                     return
                 }
                 serve(output, ctx, published.media, headers["range"], method == "HEAD")
@@ -221,7 +236,7 @@ class LocalHttpServer {
         if (total <= 0L) {
             sendSimple(
                 output, 404, "Not Found", "text/plain; charset=utf-8",
-                "No se puede leer el archivo",
+                "No se puede leer el archivo", headOnly = headOnly,
             )
             return
         }
@@ -229,44 +244,69 @@ class LocalHttpServer {
         var end = total - 1
         var partial = false
         if (!rangeHeader.isNullOrBlank()) {
-            val range = parseRange(rangeHeader, total)
-            if (range != null) {
-                start = range.first
-                end = range.second
-                partial = true
+            when (val range = HttpRange.parse(rangeHeader, total)) {
+                is HttpRange.Satisfiable -> {
+                    start = range.start
+                    end = range.end
+                    partial = true
+                }
+
+                HttpRange.Unsatisfiable -> {
+                    sendRangeNotSatisfiable(output, total)
+                    return
+                }
+
+                HttpRange.Ignore -> {
+                    // Una unidad desconocida, varios intervalos o una
+                    // sintaxis invalida se ignoran y se sirve el recurso
+                    // completo, como permite HTTP.
+                }
             }
         }
         val length = if (end < start) 0L else end - start + 1L
 
         // El stream se abre antes de mandar la cabecera: si el archivo no se
         // puede leer se responde 404 y no una cabecera 200 sin contenido.
-        val input: InputStream? = if (headOnly) null else media.open(context, start)
-        if (!headOnly && input == null) {
+        // En HEAD tambien se abre y se cierra para comprobar que el SAF o
+        // MediaStore permiten leer el recurso.
+        val input: InputStream? = media.open(context, if (headOnly) 0L else start)
+        if (input == null) {
             sendSimple(
                 output, 404, "Not Found", "text/plain; charset=utf-8",
-                "No se puede leer el archivo",
+                "No se puede leer el archivo", headOnly = headOnly,
             )
             return
         }
 
         val header = buildString {
             append("HTTP/1.1 ").append(if (partial) "206 Partial Content" else "200 OK").append("\r\n")
-            append("Content-Type: ").append(media.mimeType).append("\r\n")
+            append("Content-Type: ").append(media.mimeType(context)).append("\r\n")
             append("Accept-Ranges: bytes\r\n")
             append("Content-Length: ").append(length).append("\r\n")
             if (partial) {
                 append("Content-Range: bytes ").append(start).append('-').append(end)
                     .append('/').append(total).append("\r\n")
             }
+            // Cabeceras que usan los renderizadores DLNA para validar que el
+            // recurso se puede reproducir en streaming. Los Samsung Tizen las
+            // incluyen en su HEAD/GET de comprobacion.
+            append("GetContentFeatures.dlna.org: 1\r\n")
+            append("transferMode.dlna.org: Streaming\r\n")
+            append("contentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0;")
+                .append("DLNA.ORG_FLAGS=01700000000000000000000000000000\r\n")
+            append("Content-Disposition: inline; filename=\"")
+                .append(sanitize(media.displayName)).append("\"\r\n")
+            append("Cache-Control: no-cache\r\n")
             append("Connection: close\r\n\r\n")
         }
         output.write(header.toByteArray(Charsets.UTF_8))
         if (headOnly) {
+            runCatching { input.close() }
             output.flush()
             return
         }
 
-        input?.use { source ->
+        input.use { source ->
             var remaining = length
             val buffer = ByteArray(BUFFER)
             while (remaining > 0) {
@@ -283,7 +323,7 @@ class LocalHttpServer {
      * Lista de lo publicado (para que un cliente externo pueda sincronizar su
      * lista de medios con la del movil).
      */
-    private fun sendCatalog(output: OutputStream, headOnly: Boolean) {
+    private fun sendCatalog(output: OutputStream, context: Context?, headOnly: Boolean) {
         val items = synchronized(lock) {
             order.mapNotNull { routes[it] }
                 // Solo los items principales (los subtitulos se filtran solos:
@@ -295,8 +335,12 @@ class LocalHttpServer {
                     "{" +
                         "\"name\":${jsonString(media.displayName)}," +
                         "\"url\":${jsonString(url(published.mediaPath))}," +
-                        "\"mime\":${jsonString(media.mimeType)}," +
-                        "\"length\":${media.knownLength}" +
+                        "\"mime\":${jsonString(
+                            context?.let { media.mimeType(it) } ?: media.mimeType,
+                        )}," +
+                        "\"length\":${
+                            context?.let { media.length(it) } ?: media.knownLength
+                        }" +
                         "}"
                 }
         }
@@ -337,39 +381,70 @@ class LocalHttpServer {
 
     /**
      * Limpia un nombre para poder usarlo en una URL (conserva la extension).
+     *
+     * Solo se dejan caracteres ASCII seguros (letras, digitos, punto y
+     * guion): el televisor tiene problemas con los acentos, los espacios y
+     * los caracteres especiales en la ruta, y ademas el servidor tendria que
+     * descodificarlos para encontrar el archivo.
      */
     private fun sanitize(name: String): String {
         val cleaned = name.trim().map { character ->
-            if (character.isLetterOrDigit() || character == '.' || character == '-' ||
-                character == '_'
-            ) {
-                character
-            } else {
-                '_'
+            when {
+                character in 'a'..'z' || character in 'A'..'Z' || character in '0'..'9' -> character
+                character == '.' || character == '-' -> character
+                else -> TRANSLITERATIONS[character.lowercaseChar()] ?: '-'
             }
         }.joinToString("")
-        return if (cleaned.isBlank()) "video" else cleaned.take(120)
+        if (cleaned.isBlank()) return "video"
+
+        // Se limita la parte anterior a la extension, pero nunca se corta la
+        // extension: el televisor la usa para elegir el demuxer.
+        val dot = cleaned.lastIndexOf('.')
+        return if (dot > 0 && cleaned.length - dot <= 20) {
+            cleaned.substring(0, dot).take(100) + cleaned.substring(dot)
+        } else {
+            cleaned.take(120)
+        }
     }
 
-    /** Lee "bytes=100-200" (tambien "bytes=100-" y "bytes=-500"). */
-    private fun parseRange(header: String, total: Long): Pair<Long, Long>? {
-        val value = header.substringAfter("=", "").trim()
-        if (value.isEmpty() || !value.contains("-")) return null
-        val parts = value.split("-")
-        val rawStart = parts.getOrNull(0)?.trim().orEmpty()
-        val rawEnd = parts.getOrNull(1)?.trim().orEmpty()
-        if (rawStart.isEmpty() && rawEnd.isEmpty()) return null
-        if (rawStart.isEmpty()) {
-            // Los ultimos bytes: "bytes=-500".
-            val suffix = rawEnd.toLongOrNull() ?: return null
-            if (suffix <= 0) return null
-            val start = maxOf(0L, total - suffix)
-            return start to (total - 1)
+    /** Acentos y letra "ñ" habituales, para que el nombre siga siendo legible. */
+    private val TRANSLITERATIONS = mapOf(
+        'á' to 'a', 'é' to 'e', 'í' to 'i', 'ó' to 'o', 'ú' to 'u',
+        'ü' to 'u', 'ñ' to 'n', 'ç' to 'c', 'à' to 'a', 'è' to 'e',
+        'ì' to 'i', 'ò' to 'o', 'ù' to 'u', 'â' to 'a', 'ê' to 'e',
+        'î' to 'i', 'ô' to 'o', 'û' to 'u', 'ä' to 'a', 'ö' to 'o',
+    )
+
+    /**
+     * Descodifica una ruta percent-encoded (UTF-8).
+     *
+     * No usa `URLDecoder` porque ese tambien convierte `+` en espacio, y en
+     * una ruta el `+` es un caracter literal.
+     */
+    private fun decodePath(path: String): String {
+        if (!path.contains('%')) return path
+        val bytes = java.io.ByteArrayOutputStream()
+        val result = StringBuilder()
+        var index = 0
+        while (index < path.length) {
+            val character = path[index]
+            if (character == '%' && index + 2 < path.length) {
+                val value = path.substring(index + 1, index + 3).toIntOrNull(16)
+                if (value != null) {
+                    bytes.write(value)
+                    index += 3
+                    continue
+                }
+            }
+            if (bytes.size() > 0) {
+                result.append(bytes.toString("UTF-8"))
+                bytes.reset()
+            }
+            result.append(character)
+            index++
         }
-        val start = rawStart.toLongOrNull() ?: return null
-        val end = rawEnd.takeIf { it.isNotEmpty() }?.toLongOrNull() ?: (total - 1)
-        if (start >= total || start > end) return null
-        return start to minOf(end, total - 1)
+        if (bytes.size() > 0) result.append(bytes.toString("UTF-8"))
+        return result.toString()
     }
 
     /** Lee una linea terminada en CRLF. */
@@ -396,6 +471,22 @@ class LocalHttpServer {
         return headers
     }
 
+    /** Responde 416 cuando el intervalo pedido queda fuera del recurso. */
+    private fun sendRangeNotSatisfiable(
+        output: OutputStream,
+        total: Long,
+    ) {
+        val header = buildString {
+            append("HTTP/1.1 416 Range Not Satisfiable\r\n")
+            append("Accept-Ranges: bytes\r\n")
+            append("Content-Range: bytes */").append(total).append("\r\n")
+            append("Content-Length: 0\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(header.toByteArray(Charsets.UTF_8))
+        output.flush()
+    }
+
     /** Respuesta de error sencilla. */
     private fun sendSimple(
         output: OutputStream,
@@ -403,6 +494,7 @@ class LocalHttpServer {
         reason: String,
         type: String,
         body: String,
+        headOnly: Boolean = false,
     ) {
         val bytes = body.toByteArray(Charsets.UTF_8)
         val header = buildString {
@@ -412,7 +504,7 @@ class LocalHttpServer {
             append("Connection: close\r\n\r\n")
         }
         output.write(header.toByteArray(Charsets.UTF_8))
-        output.write(bytes)
+        if (!headOnly) output.write(bytes)
         output.flush()
     }
 }

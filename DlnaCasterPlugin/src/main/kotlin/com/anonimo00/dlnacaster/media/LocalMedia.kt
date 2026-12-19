@@ -36,10 +36,30 @@ class LocalMedia(
     /** Tipo MIME segun la extension. */
     val mimeType: String get() = mimeTypeOf(displayName)
 
+    /**
+     * Tipo MIME real del archivo.
+     *
+     * SAF y MediaStore suelen conocer el tipo aunque el nombre no tenga
+     * extension. Se usa ese valor y solo se recurre a la extension si el
+     * proveedor no devuelve nada util.
+     */
+    fun mimeType(context: Context): String {
+        val fromProvider = runCatching {
+            context.contentResolver.getType(uri)
+        }.getOrNull()
+        return fromProvider
+            ?.takeIf { it.isNotBlank() && !it.equals("application/octet-stream", true) }
+            ?: mimeType
+    }
+
     /** Tamano del archivo en bytes (-1 si no se puede saber). */
     fun length(context: Context): Long {
-        if (knownLength >= 0) return knownLength
-        return queryLength(context) ?: -1L
+        // Se pregunta siempre al proveedor: `knownLength` puede ser la copia
+        // que CloudStream guardo al iniciar la descarga y quedar obsoleta.
+        return queryLength(context)
+            ?.takeIf { it > 0L }
+            ?: knownLength.takeIf { it > 0L }
+            ?: -1L
     }
 
     /**
@@ -73,9 +93,11 @@ class LocalMedia(
         if (descriptor != null) {
             val stream = runCatching { descriptor.createInputStream() }.getOrNull()
             if (stream != null) {
-                val start = descriptor.startOffset
                 return runCatching {
-                    if (offset > start) skipFully(stream, offset - start)
+                    // `createInputStream()` ya empieza en `startOffset`, que es
+                    // el byte cero de la representacion servida. El offset HTTP
+                    // se mide desde ese byte cero, no desde el fichero fisico.
+                    if (offset > 0) skipFully(stream, offset)
                     // El descriptor hay que cerrarlo a mano: el stream no lo
                     // hace (y si no, se quedan descriptores abiertos).
                     CompositeInputStream(stream, descriptor)
@@ -115,14 +137,36 @@ class LocalMedia(
             val file = File(path)
             return if (file.isFile) file.length() else null
         }
-        val fromDescriptor = runCatching {
-            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { descriptor ->
-                if (descriptor.length != AssetFileDescriptor.UNKNOWN_LENGTH) descriptor.length else null
+
+        // `AssetFileDescriptor` describe la representacion que realmente se
+        // sirve. Su `startOffset` importa cuando el proveedor entrega solo
+        // una parte del documento.
+        var startOffset = 0L
+        val assetDescriptor = runCatching {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")
+        }.getOrNull()
+        if (assetDescriptor != null) {
+            assetDescriptor.use { descriptor ->
+                startOffset = descriptor.startOffset.coerceAtLeast(0L)
+                if (descriptor.length != AssetFileDescriptor.UNKNOWN_LENGTH &&
+                    descriptor.length > 0L
+                ) {
+                    return descriptor.length
+                }
+            }
+        }
+
+        val physicalLength = runCatching {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
+                descriptor.statSize.takeIf { it >= 0L }
             }
         }.getOrNull()
-        if (fromDescriptor != null && fromDescriptor > 0L) return fromDescriptor
+        if (physicalLength != null) {
+            val represented = (physicalLength - startOffset).coerceAtLeast(0L)
+            if (represented > 0L) return represented
+        }
 
-        val fromQuery = runCatching {
+        val queriedLength = runCatching {
             context.contentResolver
                 .query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)
                 ?.use { cursor ->
@@ -134,7 +178,9 @@ class LocalMedia(
                     }
                 }
         }.getOrNull()
-        if (fromQuery != null && fromQuery > 0L) return fromQuery
+        if (queriedLength != null && queriedLength > 0L) {
+            return (queriedLength - startOffset).coerceAtLeast(0L)
+        }
 
         Log.w(TAG, "No se pudo averiguar el tamano de $uri")
         return null
@@ -188,9 +234,13 @@ class LocalMedia(
                 "wmv" -> "video/x-ms-wmv"
                 "3gp" -> "video/3gpp"
                 "m3u8" -> "application/vnd.apple.mpegurl"
-                "srt" -> "application/x-subrip"
+                "srt", "sub" -> "application/x-subrip"
                 "vtt" -> "text/vtt"
                 "ass", "ssa" -> "text/x-ssa"
+                // No se etiqueta a ciegas como MP4: un MIME falso provoca que
+                // Tizen rechace el recurso con 704/714. Si el proveedor no
+                // conoce el tipo y el nombre no tiene extension, se deja el
+                // MIME generico honesto.
                 else -> "application/octet-stream"
             }
         }
@@ -199,7 +249,11 @@ class LocalMedia(
         fun mimeTypeOfUrl(url: String): String {
             val path = url.substringBefore('?').substringBefore('#')
             val extension = path.substringAfterLast('.', "").lowercase()
-            return if (extension.isEmpty()) "video/mp4" else mimeTypeOf("x.$extension")
+            return if (extension.isEmpty()) {
+                "application/octet-stream"
+            } else {
+                mimeTypeOf("x.$extension")
+            }
         }
 
         /** Salta `count` bytes del stream (a veces hay que repetir). */

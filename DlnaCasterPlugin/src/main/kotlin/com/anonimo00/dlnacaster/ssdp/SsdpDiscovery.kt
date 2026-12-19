@@ -74,6 +74,8 @@ object SsdpDiscovery {
         val packets: Int,
         /** Destinos a los que se ha enviado el M-SEARCH. */
         val targets: List<String>,
+        /** true si el host permitio el bloqueo de multicast Wi-Fi. */
+        val multicastAvailable: Boolean,
     )
 
     /**
@@ -83,7 +85,7 @@ object SsdpDiscovery {
      */
     fun discover(context: Context? = null, timeoutMs: Long = 5_000): Result {
         val lock = context?.let { NetworkUtils.MulticastLock(it) }
-        lock?.acquire()
+        val multicastAvailable = lock?.acquire() == true
         val found = LinkedHashMap<String, Response>()
         var packets = 0
         val sockets = mutableListOf<DatagramSocket>()
@@ -145,6 +147,7 @@ object SsdpDiscovery {
             responses = found.values.toList(),
             packets = packets,
             targets = targets.map { it.hostAddress },
+            multicastAvailable = multicastAvailable,
         )
     }
 

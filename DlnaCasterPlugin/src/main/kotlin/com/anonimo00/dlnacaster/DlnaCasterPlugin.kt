@@ -36,35 +36,75 @@ import com.anonimo00.dlnacaster.ui.DlnaUi
 @CloudstreamPlugin
 class DlnaCasterPlugin : Plugin() {
 
+    private var application: Application? = null
+    private var callbacks: Application.ActivityLifecycleCallbacks? = null
+    private var ui: DlnaUi? = null
+
     override fun load(context: Context) {
+        // `load` puede repetirse si CloudStream recarga el plugin. Primero se
+        // libera la instancia anterior para no duplicar callbacks ni servidores.
+        detach()
         val app = context.applicationContext
         android.util.Log.i("DlnaCaster", "Plugin cargado (${app.javaClass.name})")
-        DlnaUi.appContext = app
-        // El plugin puede cargarse cuando la app ya esta abierta: se arranca
-        // el sondeo aqui para no depender de onActivityResumed.
-        DlnaUi.onPluginLoaded(app)
-        val callbacks = object : Application.ActivityLifecycleCallbacks {
-            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+        val controller = DlnaUi(app)
+        ui = controller
 
-            override fun onActivityStarted(activity: Activity) = Unit
+        val application = app as? Application
+        if (application != null) {
+            val callbacks = object : Application.ActivityLifecycleCallbacks {
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
 
-            override fun onActivityResumed(activity: Activity) {
-                // La pantalla de descargas puede montarse despues, asi que se
-                // comprueba tambien cuando la activity se vuelve a pintar.
-                android.util.Log.i("DlnaCaster", "onActivityResumed: ${activity.javaClass.name}")
-                DlnaUi.onResume(activity)
+                override fun onActivityStarted(activity: Activity) = Unit
+
+                override fun onActivityResumed(activity: Activity) {
+                    // La pantalla de descargas puede montarse despues, asi que
+                    // se comprueba tambien cuando la activity se vuelve a pintar.
+                    android.util.Log.i(
+                        "DlnaCaster",
+                        "onActivityResumed: ${activity.javaClass.name}",
+                    )
+                    controller.onResume(activity)
+                }
+
+                override fun onActivityPaused(activity: Activity) {
+                    controller.onPause(activity)
+                }
+
+                override fun onActivityStopped(activity: Activity) = Unit
+
+                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+
+                override fun onActivityDestroyed(activity: Activity) = Unit
             }
-
-            override fun onActivityPaused(activity: Activity) {
-                DlnaUi.onPause(activity)
-            }
-
-            override fun onActivityStopped(activity: Activity) = Unit
-
-            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
-
-            override fun onActivityDestroyed(activity: Activity) = Unit
+            application.registerActivityLifecycleCallbacks(callbacks)
+            this.application = application
+            this.callbacks = callbacks
         }
-        (app as? Application)?.registerActivityLifecycleCallbacks(callbacks)
+
+        // El plugin puede cargarse cuando la app ya esta abierta: se intenta
+        // enganchar a la Activity actual sin depender de onActivityResumed.
+        controller.onPluginLoaded()
+    }
+
+    /**
+     * CloudStream llama este metodo al recargar o descargar el plugin.
+     *
+     * Se desregistran los callbacks, se detiene el sondeo y se cierran el
+     * servidor HTTP y todas las corrutinas.
+     */
+    override fun beforeUnload() {
+        detach()
+    }
+
+    private fun detach() {
+        val application = application
+        val callbacks = callbacks
+        if (application != null && callbacks != null) {
+            runCatching { application.unregisterActivityLifecycleCallbacks(callbacks) }
+        }
+        this.application = null
+        this.callbacks = null
+        ui?.shutdown()
+        ui = null
     }
 }
