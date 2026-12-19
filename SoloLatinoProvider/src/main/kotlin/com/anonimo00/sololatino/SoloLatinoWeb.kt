@@ -1202,6 +1202,30 @@ internal class SoloLatinoBrowser internal constructor() {
         val dom = runCatching { navigateAndRead(url, waitSelector) }.getOrNull().orEmpty()
         if (dom.isNotBlank()) {
             Log.d(SoloLatinoWeb.TAG, "html navegacion ok (${dom.length} chars): $url")
+            // Si la navegacion del WebView devolve pagina de rechazo, probar
+            // con fetch() desde dentro de la pagina: las peticiones de fetch
+            // no envian los Client Hints del WebView (el motor los descarta),
+            // asi que el sitio puede aceptarlas sin ver "Android WebView".
+            if (isRejected(dom)) {
+                SoloLatinoWeb.waitTurn()
+                val response = runCatching { fetch(url) }.getOrNull()
+                if (response != null && response.ok) {
+                    Log.d(
+                        SoloLatinoWeb.TAG,
+                        "html ${response.status} (${response.body.length} chars) via fetch: $url",
+                    )
+                    checkBlocked(response.body, url)
+                    SoloLatinoWeb.remember(url, response.body)
+                    return response.body
+                }
+                Log.d(
+                    SoloLatinoWeb.TAG,
+                    "html ${response?.status ?: 0} con fetch (fallback rechazado): $url",
+                )
+                throw SoloLatinoBrowserRejectedException(
+                    "sololatino.net no acepta el navegador embebido ($url)"
+                )
+            }
             checkBlocked(dom, url)
             SoloLatinoWeb.remember(url, dom)
             return dom
