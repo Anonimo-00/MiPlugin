@@ -119,13 +119,24 @@ internal object SoloLatinoWeb {
     private const val DISK_CACHE_TTL_MS = 30 * 60 * 1000L
 
     /**
+     * Version de la cache de disco.
+     *
+     * Se incrementa cuando un cambio de codigo invalida el HTML ya guardado
+     * (distinto parseo, nuevas cabeceras, distintos selectores...), de modo
+     * que el usuario no vea contenido viejo tras actualizar el plugin. Los
+     * archivos de cache de la version anterior dejan de coincidir con la clave
+     * y se ignoran (se sobreescriben al volver a pedir la pagina).
+     */
+    private const val CACHE_VERSION = 2
+
+    /**
      * Separacion minima entre dos peticiones al sitio.
      *
      * El sitio bloquea ("App no autorizada") a quien pregunta sin parar:
-     * con ocho peticiones seguidas ya lo hacia. Separando las peticiones el
+     * con ocho peticiones seguidas ya lo hace. Separando las peticiones el
      * ritmo parece el de una persona.
      */
-    private const val MIN_GAP_MS = 2_000L
+    private const val MIN_GAP_MS = 500L
 
     /** Momento de la ultima peticion hecha al sitio. */
     private var lastRequestAt = 0L
@@ -141,16 +152,18 @@ internal object SoloLatinoWeb {
      * Maximo de peticiones por ventana.
      *
      * El sitio responde "App no autorizada" a quien le hace muchas
-     * peticiones seguidas: con ocho ya lo hacia. Se queda en seis para no
-     * llegar al limite.
+     * peticiones seguidas: con ocho ya lo hace. Se sube a ocho para que
+     * las cuatro categorias de la portada y las peticiones de las fichas
+     * no se serialicen tanto, pero se deja margen para no llegar al
+     * bloqueo.
      */
-    private const val MAX_REQUESTS = 6
+    private const val MAX_REQUESTS = 8
 
     /** Ventana del cupo, en milisegundos. */
-    private const val WINDOW_MS = 90_000L
+    private const val WINDOW_MS = 60_000L
 
     /** Espera maxima a que se libere el cupo. */
-    private const val QUOTA_WAIT_MS = 45_000L
+    private const val QUOTA_WAIT_MS = 20_000L
 
     /**
      * Espera a que haya hueco en el cupo de peticiones.
@@ -379,6 +392,12 @@ internal object SoloLatinoWeb {
         clientHintsProfile = next
         Log.w(TAG, "Se prueban otros Client Hints: $next")
         return true
+    }
+
+    /** Vuelve al primer perfil de Client Hints (Chrome real). */
+    internal fun resetClientHintsProfile() {
+        clientHintsProfile = ClientHintsProfile.CHROME
+        Log.w(TAG, "Client Hints resetados a CHROME")
     }
 
     /** Chrome de escritorio, para cuando el sitio no acepta el del movil. */
@@ -642,9 +661,9 @@ internal object SoloLatinoWeb {
         }
     }
 
-    /** Nombre del archivo de una url en la cache. */
+    /** Nombre del archivo de una url en la cache (incluye la version de cache). */
     private fun key(url: String): String =
-        Integer.toHexString(url.hashCode()) + "-" + url.length
+        Integer.toHexString(url.hashCode()) + "-" + url.length + "-v$CACHE_VERSION"
 
     /**
      * Espera lo que haga falta para no hacer rafagas de peticiones.
@@ -1118,7 +1137,8 @@ internal class SoloLatinoBrowser internal constructor() {
         // ataque.
         SoloLatinoWeb.waitQuota()
         var lastError: Throwable? = null
-        for (attempt in 1..MAX_ATTEMPTS) {
+        var attempt = 1
+        while (attempt <= MAX_ATTEMPTS) {
             try {
                 return loadPage(url, waitSelector)
             } catch (error: SoloLatinoBrowserRejectedException) {
@@ -1144,9 +1164,14 @@ internal class SoloLatinoBrowser internal constructor() {
                 // El sitio lleva la cuenta por sesion (las cookies): con una
                 // sesion nueva vuelve a servir las paginas.
                 SoloLatinoWeb.resetSession()
+                attempt++
+            } else if (SoloLatinoWeb.useNextUserAgent()) {
+                // Cambiado el user-agent: se reinician los intentos con el
+                // nuevo user-agent y el primer perfil de Client Hints.
+                SoloLatinoWeb.resetClientHintsProfile()
+                attempt = 1
             } else {
-                // Ya no queda otra espera: se prueba con otro user-agent.
-                SoloLatinoWeb.useNextUserAgent()
+                break
             }
         }
         throw lastError ?: SoloLatinoBlockedException("No se pudo cargar $url")
@@ -1189,6 +1214,30 @@ internal class SoloLatinoBrowser internal constructor() {
         val dom = runCatching { navigateAndRead(url, waitSelector) }.getOrNull().orEmpty()
         if (dom.isNotBlank()) {
             Log.d(SoloLatinoWeb.TAG, "html navegacion ok (${dom.length} chars): $url")
+            // Si la navegacion del WebView devolve pagina de rechazo, probar
+            // con fetch() desde dentro de la pagina: las peticiones de fetch
+            // no envian los Client Hints del WebView (el motor los descarta),
+            // asi que el sitio puede aceptarlas sin ver "Android WebView".
+            if (isRejected(dom)) {
+                SoloLatinoWeb.waitTurn()
+                val response = runCatching { fetch(url) }.getOrNull()
+                if (response != null && response.ok) {
+                    Log.d(
+                        SoloLatinoWeb.TAG,
+                        "html ${response.status} (${response.body.length} chars) via fetch: $url",
+                    )
+                    checkBlocked(response.body, url)
+                    SoloLatinoWeb.remember(url, response.body)
+                    return response.body
+                }
+                Log.d(
+                    SoloLatinoWeb.TAG,
+                    "html ${response?.status ?: 0} con fetch (fallback rechazado): $url",
+                )
+                throw SoloLatinoBrowserRejectedException(
+                    "sololatino.net no acepta el navegador embebido ($url)"
+                )
+            }
             checkBlocked(dom, url)
             SoloLatinoWeb.remember(url, dom)
             return dom
