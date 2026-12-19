@@ -61,7 +61,6 @@ val verifierByModule = mapOf(
     "LatanimeProvider" to "latanime",
     "PelisPlusHDProvider" to "pelisplushd",
     "SeriesLanProvider" to "serieslan",
-    "SoloLatinoProvider" to "sololatino",
     "VerGnulaProvider" to "gnulaone",
     "VerPeliculasUltraProvider" to "verpeliculasultra",
 )
