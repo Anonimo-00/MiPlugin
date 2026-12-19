@@ -382,6 +382,12 @@ internal object SoloLatinoWeb {
         return true
     }
 
+    /** Vuelve al primer perfil de Client Hints (Chrome real). */
+    internal fun resetClientHintsProfile() {
+        clientHintsProfile = ClientHintsProfile.CHROME
+        Log.w(TAG, "Client Hints resetados a CHROME")
+    }
+
     /** Chrome de escritorio, para cuando el sitio no acepta el del movil. */
     private const val DESKTOP_USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
@@ -1119,7 +1125,8 @@ internal class SoloLatinoBrowser internal constructor() {
         // ataque.
         SoloLatinoWeb.waitQuota()
         var lastError: Throwable? = null
-        for (attempt in 1..MAX_ATTEMPTS) {
+        var attempt = 1
+        while (attempt <= MAX_ATTEMPTS) {
             try {
                 return loadPage(url, waitSelector)
             } catch (error: SoloLatinoBrowserRejectedException) {
@@ -1145,9 +1152,14 @@ internal class SoloLatinoBrowser internal constructor() {
                 // El sitio lleva la cuenta por sesion (las cookies): con una
                 // sesion nueva vuelve a servir las paginas.
                 SoloLatinoWeb.resetSession()
+                attempt++
+            } else if (SoloLatinoWeb.useNextUserAgent()) {
+                // Cambiado el user-agent: se reinician los intentos con el
+                // nuevo user-agent y el primer perfil de Client Hints.
+                SoloLatinoWeb.resetClientHintsProfile()
+                attempt = 1
             } else {
-                // Ya no queda otra espera: se prueba con otro user-agent.
-                SoloLatinoWeb.useNextUserAgent()
+                break
             }
         }
         throw lastError ?: SoloLatinoBlockedException("No se pudo cargar $url")
