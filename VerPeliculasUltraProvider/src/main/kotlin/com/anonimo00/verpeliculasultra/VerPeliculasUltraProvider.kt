@@ -44,7 +44,8 @@ class VerPeliculasUltraProvider : MainAPI() {
     override var name = "VerPeliculasUltra"
     override var lang = "es"
     override val hasMainPage = true
-    override val hasChromecastSupport = true
+    // Los enlaces finales requieren Referer y cabeceras del extractor.
+    override val hasChromecastSupport = false
     override val hasDownloadSupport = true
     /** La busqueda es una sola peticion: sirve para la busqueda rapida de la app. */
     override val hasQuickSearch = true
@@ -292,12 +293,13 @@ class VerPeliculasUltraProvider : MainAPI() {
         }
         var delivered = false
         for (packed in sources) {
-            val clean = packed.url.substringBefore('?').lowercase()
-            if (!clean.endsWith(".m3u8") && !clean.contains("/m3u8/")) continue
+            if (!packed.isPlaylist) continue
             callback(
                 newExtractorLink(serverName, serverName, packed.url, ExtractorLinkType.M3U8) {
                     this.referer = packed.referer
-                    this.headers = mapOf("User-Agent" to PackedPlayer.DESKTOP_USER_AGENT)
+                    this.headers = packed.headers + mapOf(
+                        "User-Agent" to PackedPlayer.DESKTOP_USER_AGENT,
+                    )
                 },
             )
             delivered = true

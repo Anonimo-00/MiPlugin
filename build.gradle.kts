@@ -54,7 +54,6 @@ val automaticPluginVersion =
 // reproduce la logica contra los sitios reales y funciona tanto en Windows
 // como en el runner Linux de GitHub Actions.
 val verifierByModule = mapOf(
-    "AnimeOnlineProvider" to "animeonline",
     "CinecalidadProvider" to "cinecalidad",
     "FlixCornProvider" to "flixcorn",
     "FlixLatamProvider" to "flixlatam",
@@ -135,6 +134,10 @@ subprojects {
             ?: verifierByModule[project.name].orEmpty()
         systemProperty("providerVerifier", verifier)
         systemProperty("projectRoot", rootProject.projectDir.absolutePath)
+        // Un fork cada vez: los ProviderTest lanzan Node y comparten la misma
+        // maquina, asi que ejecutarlos en paralelo multiplica el consumo de RAM.
+        maxParallelForks = 1
+        maxHeapSize = "512m"
         testLogging {
             showStandardStreams = true
         }

@@ -45,7 +45,8 @@ class FlixCornProvider : MainAPI() {
     override var name = "FlixCorn"
     override var lang = "es"
     override val hasMainPage = true
-    override val hasChromecastSupport = true
+    // Los enlaces Vimeos requieren User-Agent y credencial de playback.
+    override val hasChromecastSupport = false
     override val hasDownloadSupport = true
     /** La busqueda es una sola peticion: sirve para la busqueda rapida de la app. */
     override val hasQuickSearch = true

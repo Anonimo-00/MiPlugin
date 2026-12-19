@@ -60,3 +60,6 @@ desktop.ini
 
 # Capturas y archivos personales que no forman parte de la extension
 /cs-player.png
+
+# Investigacion local de CloudStream (notas y fuentes de consulta)
+/investigacion-cloudstream/

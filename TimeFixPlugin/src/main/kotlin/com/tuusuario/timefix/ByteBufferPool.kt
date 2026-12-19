@@ -1,25 +1,29 @@
 package com.tuusuario.timefix
 
-import android.media.MediaCodec
 import java.nio.ByteBuffer
+import java.util.Collections
+import java.util.IdentityHashMap
 
 /**
  * Pool de buffers para las copias del remux.
  *
  * `MediaMuxer.writeSampleData` no copia el buffer: lo usa en el momento, asi
- * que hace falta uno por pista. En vez de crear uno nuevo cada vez (y dejar
- * que el recolector lo tarde en liberar, con archivos de varios gigabytes),
- * se recuperan de aqui.
+ * que hace falta uno por remux. En vez de crear uno nuevo cada vez (y dejar
+ * que el recolector tarde en liberar, con archivos de varios gigabytes), se
+ * recuperan de aqui.
+ *
+ * Los buffers en uso se identifican por identidad, no por tamano. Asi dos
+ * remux simultaneos que piden el mismo numero de bytes nunca reciben el mismo
+ * buffer.
  */
 object ByteBufferPool {
 
-    private const val TAG = "TimeFix"
+    /** Buffers libres, agrupados por capacidad. */
+    private val available = HashMap<Int, ArrayDeque<ByteBuffer>>()
 
-    /** Buffers usados (indice del buffer -> si esta en uso). */
-    private val pool = HashMap<Int, ByteBuffer>()
-
-    /** Buffers que estan en uso ahora mismo. */
-    private val inUse = HashSet<Int>()
+    /** Buffers actualmente prestados (comparacion por identidad). */
+    private val leased: MutableSet<ByteBuffer> =
+        Collections.newSetFromMap(IdentityHashMap<ByteBuffer, Boolean>())
 
     /**
      * Pide un buffer de [size] bytes.
@@ -29,31 +33,30 @@ object ByteBufferPool {
      */
     @Synchronized
     fun acquire(size: Int): ByteBuffer {
-        val free = pool.keys.firstOrNull { it == size && !inUse.contains(it) }
-        if (free != null) {
-            inUse += free
-            val buffer = pool.getValue(free)
+        require(size > 0) { "el buffer debe tener al menos un byte" }
+        val buffer = available[size]?.removeLastOrNull()
+        if (buffer != null) {
+            leased += buffer
             buffer.clear()
             return buffer
         }
-        val buffer = ByteBuffer.allocateDirect(size)
-        pool[size] = buffer
-        inUse += size
-        return buffer
+        val created = ByteBuffer.allocateDirect(size)
+        leased += created
+        return created
     }
 
     /** Devuelve el buffer al pool. */
     @Synchronized
     fun release(buffer: ByteBuffer) {
-        val size = buffer.capacity()
-        inUse -= size
+        if (!leased.remove(buffer)) return
         buffer.clear()
+        available.getOrPut(buffer.capacity()) { ArrayDeque() }.addLast(buffer)
     }
 
     /** Libera todos los buffers. */
     @Synchronized
     fun clear() {
-        pool.clear()
-        inUse.clear()
+        available.clear()
+        leased.clear()
     }
 }

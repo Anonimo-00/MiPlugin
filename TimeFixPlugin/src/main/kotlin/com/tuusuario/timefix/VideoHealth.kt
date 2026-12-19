@@ -37,21 +37,56 @@ object VideoHealth {
         data class Unknown(val reason: String) : Verdict()
     }
 
+    /** Comprueba un archivo local. */
+    fun check(file: File): Verdict = check(MediaSource.file(file))
+
     /**
-     * Comprueba el archivo.
+     * Comprueba el video de [source].
      *
-     * @param file archivo a comprobar.
+     * Antes de abrirlo se identifica el contenedor. Si delante del MPEG-TS
+     * hay una imagen PNG, el extractor recibe solamente el offset y la
+     * longitud de la carga multimedia real.
      */
-    fun check(file: File): Verdict {
-        if (!file.isFile || file.length() <= 0L) {
+    internal fun check(source: MediaSource): Verdict {
+        val totalLength = source.currentLength()
+        if (totalLength <= 0L) {
             return Verdict.Unknown("el archivo no existe o esta vacio")
         }
 
         var extractor: MediaExtractor? = null
+        var prepared: PreparedMediaSource? = null
         try {
-            extractor = MediaExtractor()
-            extractor.setDataSource(file.absolutePath)
+            val container = source.inspectContainer()
+            if (container.kind == ContainerSniffer.Kind.FRAGMENTED_MPEG_4 &&
+                !container.hasMovieBox
+            ) {
+                return Verdict.Broken(
+                    "es un MP4 fragmentado sin la cabecera de inicializacion",
+                )
+            }
 
+            extractor = MediaExtractor()
+            prepared = source.prepare(extractor, container)
+            return checkPrepared(source, extractor, container.kind)
+        } catch (error: Throwable) {
+            Log.w(TAG, "no se ha podido comprobar ${source.displayName}: ${error.message}")
+            return Verdict.Unknown(error.message ?: "error al leer el archivo")
+        } finally {
+            runCatching { extractor?.release() }
+            runCatching { prepared?.close() }
+        }
+    }
+
+    /** Comprueba un extractor que ya tiene preparada su fuente. */
+    private fun checkPrepared(
+        source: MediaSource,
+        extractor: MediaExtractor?,
+        containerKind: ContainerSniffer.Kind,
+    ): Verdict {
+        if (extractor == null) {
+            return Verdict.Unknown("no se ha podido abrir el archivo")
+        }
+        try {
             val tracks = buildList {
                 for (index in 0 until extractor.trackCount) {
                     val format = extractor.getTrackFormat(index)
@@ -69,11 +104,22 @@ object VideoHealth {
                 return Verdict.Unknown("el archivo no tiene pista de video")
             }
 
-            // 1) Duracion: tiene que ser mayor que cero.
-            val duration = videoTrack.second.getLongOrNull(MediaFormat.KEY_DURATION)
-                ?: audioTrack?.second?.getLongOrNull(MediaFormat.KEY_DURATION)
-                ?: 0L
+            // 1) Duracion: tiene que ser mayor que cero. Se usa la mayor
+            //    duracion conocida porque algunos extractores no la incluyen
+            //    en el formato de video, pero si en el de audio.
+            val duration = listOfNotNull(
+                videoTrack.second.getLongOrNull(MediaFormat.KEY_DURATION),
+                audioTrack?.second?.getLongOrNull(MediaFormat.KEY_DURATION),
+            ).maxOrNull() ?: 0L
             if (duration <= 0L) {
+                // Algunos MPEG-TS no exponen KEY_DURATION, aunque su flujo de
+                // muestras sea valido. No se deben marcar como rotos solo por
+                // eso: el watcher los normaliza a MP4 mediante un remux.
+                if (containerKind == ContainerSniffer.Kind.MPEG_TS ||
+                    containerKind == ContainerSniffer.Kind.PNG_MPEG_TS
+                ) {
+                    return Verdict.Unknown("el MPEG-TS no expone una duracion")
+                }
                 return Verdict.Broken("el video no tiene duracion (KEY_DURATION = 0)")
             }
 
@@ -103,15 +149,13 @@ object VideoHealth {
 
             Log.d(
                 TAG,
-                "sano: ${file.name} duracion=${duration / 1000}ms " +
+                "sano: ${source.displayName} duracion=${duration / 1000}ms " +
                     "salto=${sampleTime / 1000}ms",
             )
             return Verdict.Healthy
         } catch (error: Throwable) {
-            Log.w(TAG, "no se ha podido comprobar ${file.name}: ${error.message}")
+            Log.w(TAG, "no se ha podido comprobar ${source.displayName}: ${error.message}")
             return Verdict.Unknown(error.message ?: "error al leer el archivo")
-        } finally {
-            runCatching { extractor?.release() }
         }
     }
 

@@ -16,11 +16,7 @@ import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.mapper
 import com.lagradost.cloudstream3.newEpisode
 import com.lagradost.cloudstream3.newHomePageResponse
-import com.lagradost.cloudstream3.newMovieLoadResponse
-import com.lagradost.cloudstream3.newMovieSearchResponse
 import com.lagradost.cloudstream3.newSearchResponseList
-import com.lagradost.cloudstream3.newTvSeriesLoadResponse
-import com.lagradost.cloudstream3.newTvSeriesSearchResponse
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.loadExtractor
@@ -167,14 +163,23 @@ abstract class FastApiProvider : MainAPI() {
         return Score.from(rating, 10)
     }
 
+    /** Cache del mapa de generos durante la vida del proceso. */
+    @Volatile
+    private var genreCache: Map<Int, String>? = null
+
     /** Nombres de los generos, que la API devuelve como identificadores. */
     private suspend fun genreNames(): Map<Int, String> {
-        val html = runCatching { app.get(siteUrl).text }.getOrElse {
-            Log.w(name, "No se pudo leer la pagina del sitio para los generos: ${it.message}")
+        genreCache?.let { return it }
+        val html = try {
+            app.get(siteUrl).text
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.w(name, "No se pudo leer la pagina del sitio para los generos: ${error.message}")
             return emptyMap()
         }
         val json = GENRES_REGEX.find(html)?.groupValues?.get(1) ?: return emptyMap()
-        return runCatching {
+        val genres = runCatching {
             mapper.readValue(json, object : TypeReference<Map<Int, ApiTaxonomy>>() {})
         }.getOrElse {
             Log.w(name, "El mapa de generos del sitio no es un JSON valido: ${it.message}")
@@ -182,6 +187,8 @@ abstract class FastApiProvider : MainAPI() {
         }.mapNotNull { (id, tax) ->
             tax.name?.let { id to it }
         }.toMap()
+        genreCache = genres
+        return genres
     }
 
     // ---------- busqueda ----------
@@ -245,32 +252,44 @@ abstract class FastApiProvider : MainAPI() {
     // ---------- ficha ----------
 
     override suspend fun load(url: String): LoadResponse? {
-        val postType = postTypeOf(url)
-        val slug = url.trimEnd('/').substringAfterLast('/')
-        val post = fetchSingle(postType, slug) ?: return null
-        val title = post.title?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val requestedType = postTypeOf(url)
+        val requestedSlug = url.trimEnd('/').substringAfterLast('/')
 
-        return if (postType == "episodes") {
-            newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodesOf(post)) {
-                this.posterUrl = posterOf(post)
-                this.plot = post.overview ?: ""
-                this.year = yearOf(post)
-                this.score = scoreOf(post)
-            }
-        } else if (postType == "movies") {
-            newMovieLoadResponse(title, url, TvType.Movie, url) {
-                this.posterUrl = posterOf(post)
-                this.plot = post.overview ?: ""
-                this.year = yearOf(post)
-                this.score = scoreOf(post)
-            }
+        // Una URL de episode pertenece a la serie o anime que lo contiene. La
+        // API devuelve ambos objetos, de modo que se carga la ficha de la
+        // serie con su tipo real (Anime o TvSeries), no una ficha de episodio
+        // clasificada como serie normal.
+        val post = if (requestedType == "episodes") {
+            val episode = fetchEpisode(requestedSlug) ?: return null
+            episode.serie ?: return null
         } else {
-            newTvSeriesLoadResponse(title, url, typeOf(postType), episodesOf(post)) {
-                this.posterUrl = posterOf(post)
-                this.plot = post.overview ?: ""
-                this.year = yearOf(post)
-                this.score = scoreOf(post)
-            }
+            fetchSingle(requestedType, requestedSlug) ?: return null
+        }
+        val title = post.title?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val actualType = post.type?.takeIf { it.isNotBlank() } ?: requestedType
+        val contentUrl = if (requestedType == "episodes") {
+            val showSlug = post.slug ?: return null
+            urlOf(actualType, showSlug)
+        } else {
+            url
+        }
+        val type = typeOf(actualType)
+        val genres = genreNames()
+        val tags = post.genres.mapNotNull { genres[it] }.distinct()
+        val episodes = if (type == TvType.Movie) emptyList() else episodesOf(post)
+
+        return newContentLoadResponse(
+            name = title,
+            url = contentUrl,
+            type = type,
+            dataUrl = contentUrl,
+            episodes = episodes,
+        ) {
+            this.posterUrl = posterOf(post)
+            this.plot = post.overview ?: ""
+            this.tags = tags
+            this.year = yearOf(post)
+            this.score = scoreOf(post)
         }
     }
 
@@ -329,6 +348,16 @@ abstract class FastApiProvider : MainAPI() {
             Log.w(name, "No se pudo leer la ficha $postType/$slug (codigo ${response.code})")
         }
         return post
+    }
+
+    /** Lee un episode y la serie o anime al que pertenece. */
+    private suspend fun fetchEpisode(slug: String): ApiEpisodeData? {
+        val response = app.get("$apiBase/single/episodes?slug=$slug&postType=episodes")
+        val data = response.parsedSafe<ApiEpisodeResponse>()?.data
+        if (data == null) {
+            Log.w(name, "No se pudo leer el episode $slug (codigo ${response.code})")
+        }
+        return data
     }
 
     // ---------- enlaces ----------
@@ -486,19 +515,14 @@ abstract class FastApiProvider : MainAPI() {
         val url = urlOf(postType, slug)
         val title = this.title?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val tvType = typeOf(postType)
-        val response = if (tvType == TvType.TvSeries) {
-            newTvSeriesSearchResponse(title, url, tvType) {
-                this.posterUrl = posterOf(this@toSearchResponse)
-                this.year = yearOf(this@toSearchResponse)
-                this.score = scoreOf(this@toSearchResponse)
-            }
-        } else {
-            newMovieSearchResponse(title, url, tvType) {
-                this.posterUrl = posterOf(this@toSearchResponse)
-                this.year = yearOf(this@toSearchResponse)
-                this.score = scoreOf(this@toSearchResponse)
-            }
-        }
+        val response = newContentSearchResponse(
+            name = title,
+            url = url,
+            type = tvType,
+            posterUrl = posterOf(this@toSearchResponse),
+            year = yearOf(this@toSearchResponse),
+            score = scoreOf(this@toSearchResponse),
+        )
         // La API no busca por este campo, asi que lo guardamos como alias para
         // que buscar "Finding Nemo" encuentre "Buscando a Nemo".
         SearchHelper.rememberAliases(

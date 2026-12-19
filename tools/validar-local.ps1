@@ -39,9 +39,9 @@ try {
     try {
         $env:PLUGIN_VERSION = "1"
         if ($env:OS -eq "Windows_NT") {
-            & .\gradlew.bat clean make makePluginsJson --stacktrace
+            & .\gradlew.bat clean make makePluginsJson --max-workers=1 --stacktrace
         } else {
-            & .\gradlew clean make makePluginsJson --stacktrace
+            & .\gradlew clean make makePluginsJson --max-workers=1 --stacktrace
         }
         if ($LASTEXITCODE -ne 0) {
             throw "La compilacion fallo. No se publicara esta version."
@@ -63,16 +63,16 @@ try {
     & node tools/validate-build.mjs validated-build 1
     if ($LASTEXITCODE -ne 0) { throw "El conjunto publicable no es coherente." }
 
-    Write-Host "6/6 Ejecutando ProviderTest de los 14 modulos..." -ForegroundColor Cyan
+    Write-Host "6/6 Ejecutando ProviderTest de los 13 modulos..." -ForegroundColor Cyan
     $testTasks = Get-ChildItem -Directory | Where-Object {
         Test-Path (Join-Path $_.FullName "build.gradle.kts")
     } | ForEach-Object { ":$($_.Name):testDebugUnitTest" }
     $liveProperty = @()
     if ($SkipLive) { $liveProperty = @("-PproviderVerifier=") }
     if ($env:OS -eq "Windows_NT") {
-        & .\gradlew.bat @testTasks @liveProperty --stacktrace
+        & .\gradlew.bat @testTasks @liveProperty --max-workers=1 --stacktrace
     } else {
-        & .\gradlew @testTasks @liveProperty --stacktrace
+        & .\gradlew @testTasks @liveProperty --max-workers=1 --stacktrace
     }
     if ($LASTEXITCODE -ne 0) { throw "Alguna prueba Gradle fallo." }
 

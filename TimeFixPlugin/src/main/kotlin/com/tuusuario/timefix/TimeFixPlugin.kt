@@ -7,6 +7,7 @@ import com.lagradost.cloudstream3.plugins.Plugin
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
@@ -37,6 +38,9 @@ class TimeFixPlugin : Plugin() {
 
     private var scope: CoroutineScope? = null
 
+    /** Vigilante actual, para poder cerrar el FileObserver al descargar. */
+    private var watcher: DownloadWatcher? = null
+
     override fun load(context: Context) {
         val app = context.applicationContext
         Log.i(TAG, "Plugin cargado (${app.javaClass.name})")
@@ -50,11 +54,27 @@ class TimeFixPlugin : Plugin() {
         if (scope != null) return
         val job = SupervisorJob()
         val newScope = CoroutineScope(job + Dispatchers.IO)
+        val newWatcher = DownloadWatcher(context)
         scope = newScope
+        watcher = newWatcher
         newScope.launch {
             // Contexto de la app: el vigilante no depende de ninguna pantalla.
-            DownloadWatcher(context).start()
+            newWatcher.start()
         }
+    }
+
+    /**
+     * CloudStream llama este metodo al recargar o descargar el plugin.
+     *
+     * Se cancelan todas las corrutinas y se cierra el `FileObserver`; de lo
+     * contrario el watcher anterior seguiria consultando el registro y
+     * consumiendo bateria durante toda la vida del proceso.
+     */
+    override fun beforeUnload() {
+        watcher?.stopWatching()
+        watcher = null
+        scope?.cancel()
+        scope = null
     }
 
     companion object {

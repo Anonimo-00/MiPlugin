@@ -115,7 +115,9 @@ internal object FlixLatamPlayer {
                             url = source.url,
                             referer = source.referer,
                             direct = true,
-                            headers = mapOf("User-Agent" to PackedPlayer.DESKTOP_USER_AGENT),
+                            headers = source.headers + mapOf(
+                                "User-Agent" to PackedPlayer.DESKTOP_USER_AGENT,
+                            ),
                         ),
                     )
                 }

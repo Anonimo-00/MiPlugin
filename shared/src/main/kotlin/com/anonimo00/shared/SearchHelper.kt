@@ -3,10 +3,28 @@ package com.anonimo00.shared
 import android.util.Log
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.app
+import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import java.text.Normalizer
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Ejecuta [block] como [runCatching], pero deja pasar la cancelacion.
+ *
+ * `CancellationException` es una `Exception`, por lo que un `runCatching` o un
+ * `catch (Exception)` normal la convertirian en un fallo mas y dejarian que la
+ * corrutina siguiera trabajando. En una busqueda eso significa seguir usando
+ * el navegador o haciendo peticiones despues de que CloudStream ya haya
+ * cerrado la pantalla.
+ */
+internal inline fun <T> runCatchingCancellable(block: () -> T): Result<T> = try {
+    Result.success(block())
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    Result.failure(e)
+}
 
 /**
  * Utilidades de busqueda compartidas por todos los proveedores.
@@ -193,6 +211,8 @@ object SearchHelper {
                 }
             }
             out.toList()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             // Sin los titulos alternativos la busqueda sigue funcionando,
             // pero hay que dejar constancia del fallo.
@@ -221,6 +241,8 @@ object SearchHelper {
 
         suspend fun safeSearch(term: String): List<SearchResponse> = try {
             siteSearch(term)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(provider, "Fallo la busqueda \"$term\": ${e.message}")
             emptyList()
@@ -277,6 +299,8 @@ object SearchHelper {
         if (original.length < 2) return emptyList()
         val direct = try {
             siteSearch(original)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(provider, "Fallo la busqueda rapida \"$original\": ${e.message}")
             emptyList()

@@ -228,8 +228,11 @@ object UpnpDescriptor {
             ?.takeIf { it.isNotBlank() }
             ?: "TV"
         val udn = document.select("UDN").firstOrNull()?.text()?.trim().orEmpty()
+        // El cliente SOAP usa siempre AVTransport:1. Si el descriptor ofrece
+        // varias versiones, seleccionar otra dejaria el namespace y el
+        // controlURL incoherentes y el TV responderia 402/401.
         val service = document.select("service").firstOrNull { service ->
-            service.selectFirst("serviceType")?.text()?.contains("AVTransport") == true
+            service.selectFirst("serviceType")?.text()?.trim() == AV_TRANSPORT
         }
         if (service == null) {
             // Sin AVTransport no se puede reproducir nada: no es un televisor

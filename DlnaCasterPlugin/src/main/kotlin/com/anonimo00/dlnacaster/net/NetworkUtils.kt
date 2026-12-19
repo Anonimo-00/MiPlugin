@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.util.Log
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
@@ -14,6 +15,8 @@ import java.util.Collections
  * subred y bloqueo de multicast.
  */
 object NetworkUtils {
+
+    private const val TAG = "DlnaCaster"
 
     /** Direccion IPv4 del movil en la red Wi-Fi (null si no se puede saber). */
     fun localIpAddress(context: Context?): String? {
@@ -53,7 +56,7 @@ object NetworkUtils {
 
     /**
      * Direccion de broadcast de la subred del movil (por ejemplo
-     * 192.168.1.255). Sirve para enviar el M-SEARCH por broadcast cuando el
+     * 192.0.2.255). Sirve para enviar el M-SEARCH por broadcast cuando el
      * multicast esta filtrado por el router o por Android.
      */
     fun broadcastAddress(context: Context?, localIp: String? = null): String? {
@@ -123,12 +126,34 @@ object NetworkUtils {
             }
         }.getOrNull()
 
-        fun acquire() {
-            runCatching { lock?.acquire() }
+        /** true si el permiso del host permitio adquirir el bloqueo. */
+        var acquired: Boolean = false
+            private set
+
+        /**
+         * Adquiere el bloqueo de multicast.
+         *
+         * @return false si CloudStream no concede
+         * `CHANGE_WIFI_MULTICAST_STATE`; el descubrimiento SSDP seguira
+         * probando broadcast y barrido de subred, pero se podra avisar al
+         * usuario de que el rendimiento puede ser peor.
+         */
+        fun acquire(): Boolean {
+            acquired = runCatching {
+                val multicastLock = lock ?: return false
+                multicastLock.acquire()
+                true
+            }.onFailure {
+                Log.w(TAG, "El host no permite el bloqueo de multicast: ${it.message}")
+            }.getOrDefault(false)
+            return acquired
         }
 
         override fun close() {
-            runCatching { lock?.release() }
+            if (acquired) {
+                runCatching { lock?.release() }
+                acquired = false
+            }
         }
     }
 

@@ -5,8 +5,8 @@
 //   2. tools/verify.mjs solo contra los proveedores de contenido afectados.
 //
 // Salida normal (util para depurar localmente):
-//   Modulos: AnimeOnlineProvider FlixCornProvider
-//   Proveedores: animeonline flixcorn
+//   Modulos: CinecalidadProvider FlixCornProvider
+//   Proveedores: cinecalidad flixcorn
 //
 // Con GITHUB_OUTPUT definido tambien escribe:
 //   modules=...
@@ -14,38 +14,11 @@
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-
-const moduleProviders = new Map([
-  ["AnimeOnlineProvider", ["animeonline"]],
-  ["CinecalidadProvider", ["cinecalidad"]],
-  ["DlnaCasterPlugin", []],
-  ["FlixCornProvider", ["flixcorn"]],
-  ["FlixLatamProvider", ["flixlatam"]],
-  ["GnulaProvider", ["gnula"]],
-  ["HdfullProvider", []],
-  ["LatanimeProvider", ["latanime"]],
-  ["PelisPlusHDProvider", ["pelisplushd"]],
-  ["SeriesLanProvider", ["serieslan"]],
-  ["SoloLatinoProvider", ["sololatino"]],
-  ["TimeFixPlugin", []],
-  ["VerGnulaProvider", ["gnulaone"]],
-  ["VerPeliculasUltraProvider", ["verpeliculasultra"]],
-]);
-
-const allModules = [...moduleProviders.keys()];
-const allProviders = [
-  "animeonline",
-  "cinecalidad",
-  "flixcorn",
-  "flixlatam",
-  "gnula",
-  "gnulaone",
-  "latanime",
-  "pelisplushd",
-  "serieslan",
-  "sololatino",
-  "verpeliculasultra",
-];
+import {
+  allModules,
+  moduleProviders,
+  verifiedProviders as allProviders,
+} from "./provider-modules.mjs";
 
 const args = process.argv.slice(2);
 const base = process.env.BASE_SHA || "HEAD~1";
