@@ -72,63 +72,51 @@ Estado **a 15/12/2026**, con la Ãºltima ejecuciÃ³n de `node tools/verify.mjs
 | HDFull | âš ï¸ requiere cuenta | âš ï¸ | âš ï¸ | âš ï¸ no verificable sin credenciales | login â†’ cookie `PHPSESSID` â†’ tabla de servidores |
 | DlnaCaster / TimeFix | â€” | â€” | â€” | â€” | utilidades, sin contenido remoto |
 
-### SoloLatino: el WebView, las Client Hints y las navegaciones
+### SoloLatino: el WebView, las Client Hints y `X-Requested-With`
 
 Cloudflare no deja pasar al cliente HTTP de `sololatino.net` (403 por la
-huella TLS), asÃ­ que el proveedor carga las pÃ¡ginas en un **WebView real** y
-pide el HTML desde dentro de la pÃ¡gina con `fetch()`. El problema de ese
-WebView es otro: el sitio tiene su propia comprobaciÃ³n y responde con una
-pÃ¡gina propia â€”*"Navegador no compatible detectado"* y la insignia
-*"App no autorizada"*â€” cuando el User-Agent y las Client Hints no cuadran.
+huella TLS), así que el proveedor carga las páginas en un **WebView real** y
+lee su DOM tras cada navegación. El sitio tiene además su propia comprobación:
+cuando no le gusta el cliente responde 403 con una página propia
+(*"Navegador no compatible detectado"*, insignia *"App no autorizada"*).
 
-**Lo que se comprobÃ³ en el moto g52** (Android 12, Chrome 158.0.8127.125,
-WebView 158.0.8127.92), con el protocolo DevTools del navegador:
+**Causa real comprobada con el protocolo DevTools (CDP) en el móvil:**
 
-- **Chrome real** carga `/buscar?q=crimen` con 75 resultados.
-- El sitio **acepta cualquier combinaciÃ³n** desde ese navegador: el
-  user-agent del WebView (con `; wv` y `Version/4.0`), el de Chrome sin esas
-  marcas, con Client Hints de Chrome, sin Client Hints, y con las cabeceras
-  `Sec-CH-UA` escritas a mano. **El rechazo no es por el user-agent.**
-- Doce peticiones seguidas con dos segundos de diferencia **no** fuerzan
-  ningÃºn bloqueo en Chrome: tampoco es por el ritmo.
-- La comprobaciÃ³n del sitio (`_slP` en `build/assets/app-*.js`) es para la
+- El **User-Agent y las Client Hints no influyen**: el sitio acepta el UA de
+  Chrome móvil, el del WebView, con Client Hints de Chrome, con las del WebView
+  (`"Android WebView"`) o con `Sec-CH-UA` vacío. Tampoco influye el ritmo:
+  ráfagas de peticiones pasan.
+- El **WebView de Android añade por su cuenta `X-Requested-With:
+  <package name de la app>`** a todas las peticiones que no traen esa cabecera.
+  La retirada que Chromium empezó en 2023 se canceló; WebView 142+ eliminó
+  incluso la allowlist de AndroidX que permitía mitigarlo. En CloudStream el
+  valor es `com.lagradost.cloudstream3`.
+- **SoloLatino rechaza cualquier `X-Requested-With` que no sea
+  `XMLHttpRequest`** (el valor que usa su propio JavaScript con axios): con
+  `com.lagradost.cloudstream3` o `com.example.app` responde 403 y la página
+  de rechazo; con `XMLHttpRequest` o sin cabecera responde 200. Los CSS/JS
+  estáticos sí cargan aunque lleven el package name.
+- Por eso fallaban tanto las navegaciones (`loadUrl` sin esa cabecera) como
+  los `fetch()` del plugin (que no la mandaban y el WebView rellenaba con el
+  package name). Las Client Hints escritas a mano en `loadUrl` no tienen que
+  ver con el rechazo.
+- La comprobación del sitio (`_slP` en `build/assets/app-*.js`) es para la
   cabecera `X-SL-Render` de la API del reproductor: devuelve
-  `tampered_bridge` si `navigator.webdriver` estÃ¡ activo y `tampered_brand`
+  `tampered_bridge` si `navigator.webdriver` está activo y `tampered_brand`
   si el `#main-header` no se ve. El plugin calcula esa firma en Kotlin
-  (`SoloLatinoShield`), asÃ­ que no le afecta.
+  (`SoloLatinoShield`), así que no le afecta.
 
-El bloqueo real en la app tenÃ­a otra causa, y eran **dos**:
+**Arreglo (v84):**
 
-1. Las pÃ¡ginas se pedÃ­an con `fetch()` desde dentro del WebView. Esas
-   peticiones salen **sin las Client Hints** (el motor las descarta) y con
-   `Sec-Fetch-Mode: cors` en vez de las de una navegaciÃ³n: Cloudflare las
-   bloquea. Ahora **cada pÃ¡gina se pide como navegaciÃ³n** (`loadUrl` con el
-   user-agent y las Client Hints) y se lee su DOM.
-2. La espera por el **cupo de peticiones** estaba dentro del tiempo del
-   navegador (30 s) y podÃ­a durar 90 s: la peticiÃ³n morÃ­a antes de tiempo y
-   se informaba como *"Cloudflare ha bloqueado"* (el cliente HTTP de
-   respaldo, que estÃ¡ bloqueado siempre, tapaba el error real). Ahora la
-   espera estÃ¡ acotada a 45 s y el tiempo del navegador es de 90 s.
-
-El WebView no trae `androidx.webkit` (la app de CloudStream no lo
-incluye), asÃ­ que **`WebSettingsCompat.setUserAgentMetadata()` no estÃ¡
-disponible**: las Client Hints no se pueden ajustar con la API oficial.
-Como mucho se pueden **aÃ±adir cabeceras a la navegaciÃ³n** con
-`loadUrl(url, headers)`; el resto de peticiones (las de `fetch()`) no
-admiten cabeceras `Sec-*` porque el navegador las descarta.
-
-Por eso desde la v69 el proveedor **prueba tres perfiles** de Client Hints y
-va cambiando de uno a otro cada vez que el sitio lo rechaza:
-
-| Perfil | QuÃ© se manda |
-|---|---|
-| `CHROME` | Lista completa de marcas de Chrome y de versiones completas, con la versiÃ³n real del WebView del dispositivo. |
-| `NATIVE` | Nada: las Client Hints las pone el motor, que siempre son coherentes entre sÃ­, pero su lista de marcas no incluye la de Chrome. |
-| `BASIC` | Solo `Sec-CH-UA`, `Sec-CH-UA-Mobile` y `Sec-CH-UA-Platform`. |
-
-El nÃºmero de versiÃ³n ya no es fijo: sale de
-`WebView.getCurrentWebViewPackage()`, para que el user-agent y las Client
-Hints digan siempre lo mismo.
+- Las navegaciones (`loadOnce`) pasan `X-Requested-With: XMLHttpRequest` en
+  `loadUrl(url, headers)`; `navigateReal` usa `loadUrl` (con `Referer`) en
+  vez de `location.href` por el mismo motivo.
+- El helper `fetch()` de `SoloLatinoBrowser` manda siempre
+  `X-Requested-With: XMLHttpRequest` salvo que el llamador indique otro.
+- Se mantienen los perfiles de Client Hints (`CHROME`, `NATIVE`, `BASIC`)
+  como reserva, pero ya no son la causa del rechazo.
+  `WebSettingsCompat.setUserAgentMetadata()` no está disponible porque
+  CloudStream no incluye `androidx.webkit`, y no hace falta para este sitio.
 
 ### Lo que estÃ¡ verificado y lo que no
 
@@ -572,6 +560,7 @@ instalaciÃ³n de todas las extensiones a la vez.
 | 8 | **HLS directo** en hosters que solo dan MP4 | Documentado | Se acepta medio directo con `Range`; no se puede exigir HLS ahÃ­. |
 | 9 | Cloudflare bloquea la IP del **runner de GitHub** (`flixcorn.net` entre otros) | Workaround | El verificador omite el proveedor con el motivo; si se omite mÃ¡s de un tercio de los proveedores, la suite falla. |
 | 10 | **EMBED69** publica los servidores en dos formatos distintos | Resuelto (v70) | Con el array `dataLink` cifrado y con una lista `<li data-url>`. El plugin solo leÃ­a el primero: las pelÃ­culas y series del segundo formato terminaban con *"Enlaces no encontrados"*. Ahora se leen los dos (`Embed69.parseServerList()`), con prueba JVM y comprobaciÃ³n en vivo en el verificador. |
+| 11 | **SoloLatino** rechaza el WebView con *"App no autorizada"* | Corregido (v84) | El WebView añade `X-Requested-With: com.lagradost.cloudstream3` y el sitio solo acepta `XMLHttpRequest`. Se sobrescribe en `loadUrl` y en el `fetch()` interno. |
 
 ---
 

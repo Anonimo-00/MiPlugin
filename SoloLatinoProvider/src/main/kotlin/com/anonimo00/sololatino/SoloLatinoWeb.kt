@@ -367,6 +367,28 @@ internal object SoloLatinoWeb {
     @Volatile
     private var clientHintsProfile = ClientHintsProfile.CHROME
 
+    /**
+     * Cabecera que espera el sitio en las peticiones que no son AJAX.
+     *
+     * Android WebView anade por su cuenta `X-Requested-With: <package name
+     * de la app>` a todas las peticiones. La retirada que Chromium empezo en
+     * 2023 se cancelo y el WebView la sigue enviando (en el WebView 159 del
+     * moto g52, `com.lagradost.cloudstream3`). SoloLatino responde 403 con
+     * "App no autorizada" a cualquier valor que no sea `XMLHttpRequest` (el
+     * que usa su propio JavaScript), asi que hay que sobrescribirla en cada
+     * navegacion `loadUrl` y en cada `fetch()` que se hace desde la pagina.
+     */
+    internal const val REQUESTED_WITH_HEADER = "X-Requested-With"
+    internal const val REQUESTED_WITH_VALUE = "XMLHttpRequest"
+
+    /**
+     * Cabeceras de una navegacion `loadUrl`: el `X-Requested-With` que acepta
+     * el sitio, las cabeceras del llamador y las Client Hints del perfil
+     * actual.
+     */
+    private fun headersForNavigation(headers: Map<String, String>): Map<String, String> =
+        mapOf(REQUESTED_WITH_HEADER to REQUESTED_WITH_VALUE) + headers + clientHints()
+
     /** Cabeceras de Client Hints del perfil actual. */
     private fun clientHints(): Map<String, String> = when (clientHintsProfile) {
         ClientHintsProfile.NATIVE -> emptyMap()
@@ -806,10 +828,11 @@ internal object SoloLatinoWeb {
         }.getOrNull().orEmpty()
         withContext(Dispatchers.Main) {
             // `loadUrl` solo permite anadir cabeceras en la primera peticion
-            // de una navegacion. Se anaden los Client Hints del perfil actual
-            // que coincidan con el user-agent y el sitio no responda con
-            // "App no autorizada".
-            val navigationHeaders = headers + clientHints()
+            // de una navegacion. Ademas de las Client Hints del perfil actual
+            // se sobrescribe el `X-Requested-With` que el WebView rellena con
+            // el package name: el sitio responde "App no autorizada" a ese
+            // valor y solo acepta `XMLHttpRequest`.
+            val navigationHeaders = headersForNavigation(headers)
             web.loadUrl(url, navigationHeaders)
         }
         val target = url.substringBefore("#")
@@ -886,10 +909,19 @@ internal object SoloLatinoWeb {
      */
     internal suspend fun navigateReal(url: String): Boolean {
         val web = ensureView()
+        val previousUrl = pageUrl()
+        val extraHeaders = if (previousUrl.isNotBlank() && previousUrl != "about:blank") {
+            mapOf("Referer" to previousUrl)
+        } else {
+            emptyMap()
+        }
         withContext(Dispatchers.Main) {
-            // La navegacion conserva las Client Hints de Brave de la pagina
-            // actual y mantiene las cookies de la sesion.
-            web.evaluateJavascript("location.href=${JSONObject.quote(url)};1") { }
+            // Se usa loadUrl (y no `location.href`) para poder mandar
+            // `X-Requested-With: XMLHttpRequest`: una navegacion iniciada
+            // desde javascript lleva el package name que anade el WebView y
+            // el sitio la rechaza. El Referer se pasa a mano porque loadUrl
+            // no lo deduce de la pagina anterior.
+            web.loadUrl(url, headersForNavigation(extraHeaders))
         }
         val target = url.substringBefore("#")
         val path = target.substringAfter("://").substringAfter('/')
@@ -1552,6 +1584,11 @@ internal class SoloLatinoBrowser internal constructor() {
         body: String? = null,
         headers: Map<String, String> = emptyMap(),
     ): SoloLatinoFetch {
+        // Un `fetch()` sin `X-Requested-With` tambien recibe el package name
+        // que anade el WebView; el sitio solo acepta `XMLHttpRequest`.
+        val requestHeaders = mapOf(
+            SoloLatinoWeb.REQUESTED_WITH_HEADER to SoloLatinoWeb.REQUESTED_WITH_VALUE,
+        ) + headers
         val script = buildString {
             append("(async()=>{try{")
             append("const r=await fetch(").append(JSONObject.quote(url)).append(",{")
@@ -1560,9 +1597,9 @@ internal class SoloLatinoBrowser internal constructor() {
             if (body != null) {
                 append(",body:").append(JSONObject.quote(body))
             }
-            if (headers.isNotEmpty()) {
+            if (requestHeaders.isNotEmpty()) {
                 append(",headers:{")
-                headers.entries.forEachIndexed { index, entry ->
+                requestHeaders.entries.forEachIndexed { index, entry ->
                     if (index > 0) append(",")
                     append(JSONObject.quote(entry.key)).append(":")
                         .append(JSONObject.quote(entry.value))
