@@ -412,7 +412,7 @@ internal object SoloLatinoPlayer {
         return links.values.toList()
     }
 
-    /** Resuelve los servidores que expone el reproductor del sitio. */
+    /** Resuelve los servidores que expone el reproductor del sitio (WebView). */
     private suspend fun resolvePlayerWeb(
         browser: SoloLatinoBrowser,
         playerUrl: String,
@@ -447,6 +447,11 @@ internal object SoloLatinoPlayer {
                 val id = server.optString(1)
                 if (id.isBlank()) continue
 
+                // Validar el servidor antes de resolverlo (a=click con v).
+                runCatching {
+                    browser.post("/s.php", form(common + ("a" to "click") + ("v" to id) + ("ts" to "1")))
+                }
+
                 val resolved = runCatching {
                     JSONObject(browser.post("/s.php", form(common + ("a" to "2") + ("v" to id))))
                 }.getOrNull() ?: continue
@@ -466,9 +471,23 @@ internal object SoloLatinoPlayer {
                         ),
                     )
 
-                    // Playlist HLS firmada: hay que pasar por el proxy del sitio.
+                    // Playlist HLS firmada: se sirve a traves del proxy del sitio.
                     direct.startsWith("http") -> {
                         val proxy = "$PLAYER/p.php?url=${encode(direct)}&sig=${encode(signature)}"
+                        links.putIfAbsent(
+                            proxy,
+                            SoloLatinoLink(
+                                "$language [$label]",
+                                proxy,
+                                SoloLatinoKind.HLS,
+                                referer = playerUrl,
+                            ),
+                        )
+                    }
+
+                    // Ruta relativa del proxy del sitio (type mp4 con u=/p.php?...).
+                    direct.startsWith("/p.php") -> {
+                        val proxy = "$PLAYER$direct&sig=${encode(signature)}"
                         links.putIfAbsent(
                             proxy,
                             SoloLatinoLink(
@@ -531,7 +550,7 @@ internal object SoloLatinoPlayer {
         val absolute = absolute(url)
         if (absolute.isBlank()) return emptyList()
         return when {
-            absolute.contains("pelisserieshoy") -> resolvePlayerHttp(absolute, pageUrl)
+            absolute.contains("pelisserieshoy") -> emptyList()
 
             absolute.contains("embed69") -> Embed69.resolve(absolute, pageUrl).map {
                 SoloLatinoLink(it.name, it.url, SoloLatinoKind.EMBED, referer = it.referer)
