@@ -156,8 +156,20 @@ internal object SoloLatinoPlayer {
     private suspend fun resolveWeb(pageUrl: String): Resolution =
         SoloLatinoWeb.withBrowser { browser ->
             val html = browser.html(pageUrl)
-            val buttons = Jsoup.parse(html).select("button.server-btn")
-            val servers = resolveServers(browser, buttons)
+            var buttons = Jsoup.parse(html).select("button.server-btn")
+            var servers = resolveServers(browser, buttons)
+            // Si no hay servidores, puede ser que la pagina viniera de cache
+            // o incompleta: se vuelve a pedir forzando recarga antes de rendirse.
+            if (servers.isEmpty()) {
+                SoloLatinoWeb.forceReload = true
+                val html2 = browser.html(pageUrl)
+                buttons = Jsoup.parse(html2).select("button.server-btn")
+                servers = resolveServers(browser, buttons)
+                android.util.Log.d(
+                    SoloLatinoWeb.TAG,
+                    "servidores tras recarga: " + servers.joinToString { "${it.label}=${it.url.take(70)}" },
+                )
+            }
             android.util.Log.d(
                 SoloLatinoWeb.TAG,
                 "servidores: " + servers.joinToString { "${it.label}=${it.url.take(70)}" }
@@ -187,11 +199,11 @@ internal object SoloLatinoPlayer {
                         "servidor ${server.label} falló: $reason",
                     )
                 }
-                // EMBED69 va primero y ya devuelve todas sus opciones
-                // (varias calidades y los reproductores de respaldo). No se
-                // sigue con el reproductor principal: tarda 30 s y ademas
-                // suele rechazar el navegador embebido.
-                if (links.isNotEmpty()) {
+                // Si ya hay enlaces directos (no EMBED) se entregan: son
+                // mejores que dejar el reproductor externo a CloudStream.
+                // EMBED69 va primero y puede devolver varias calidades; si
+                // solo da EMBED, se sigue con el reproductor principal.
+                if (links.values.any { it.kind != SoloLatinoKind.EMBED }) {
                     return@withBrowser Resolution(links.values.toList(), failures)
                 }
             }
