@@ -73,33 +73,12 @@ internal object SoloLatinoStream {
             return keepWorking(links)
         }
 
-        // Si la pagina no publica las fuentes, se espera a que el navegador
-        // pida la playlist.
-        val deadline = System.currentTimeMillis() + TIMEOUT_MS
-        while (System.currentTimeMillis() < deadline) {
-            val stream = SoloLatinoWeb.interceptedStream
-            if (!stream.isNullOrBlank()) {
-                val requestHeaders = SoloLatinoWeb.interceptedHeaders
-                // El Referer bueno es la pagina del propio reproductor: el
-                // `referer` que llega aqui es la pagina de EMBED69, no la del
-                // CDN.
-                val page = requestHeaders["referer"] ?: playerUrl
-                android.util.Log.d(SoloLatinoWeb.TAG, "stream de $name: $stream")
-                return listOf(
-                    streamLink(
-                        name,
-                        stream,
-                        page,
-                        requestHeaders["origin"],
-                        requestHeaders["cookie"],
-                    ),
-                )
-            }
-            delay(250)
-        }
+        // Si la pagina no publica las fuentes en el DOM, no hay nada que
+        // extraer directamente. Se devuelve vacio para que el llamador
+        // pueda probar el servidor como EMBED o pasar al siguiente.
         android.util.Log.w(
             SoloLatinoWeb.TAG,
-            "El reproductor $playerUrl no ha pedido ninguna playlist",
+            "El reproductor $playerUrl no publica fuentes en el DOM",
         )
         return emptyList()
     }
