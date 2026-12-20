@@ -189,5 +189,7 @@ internal object FlixLatamPlayer {
         "dhtpre.com",
         "vidhide.com",
         "vidhidepro.com",
+        "voe.sx",
+        "hglink.to",
     )
 }
