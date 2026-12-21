@@ -152,6 +152,11 @@ jobs:
         working-directory: src
         run: |
           set -euo pipefail
+          modules="${{ steps.changes.outputs.modules }}"
+          if [ -z "$modules" ]; then
+            echo "Ningun modulo cambio: no hay artefactos que validar."
+            exit 0
+          fi
           # En el PR no se publica nada: solo se comprueba que los .cs3
           # generados son coherentes (hash, tamano y url) y que el mezclador
           # incremental produce un manifiesto valido. El manifiesto real se
@@ -161,5 +166,5 @@ jobs:
             "$GITHUB_WORKSPACE/src/no-builds" \
             "$GITHUB_WORKSPACE/src" \
             "$GITHUB_WORKSPACE/validated-build" \
-            "${{ steps.changes.outputs.modules }}"
+            "$modules"
           node tools/validate-build.mjs "$GITHUB_WORKSPACE/validated-build"

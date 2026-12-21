@@ -21,15 +21,21 @@
 >   `publicar.ps1 -Full`, `build.yml` y `validate-pr.yml` incrementales.
 >   Probado con datos reales: 1 recompilado (v2) + 12 arrastrados (v1, hashes
 >   verificados) + 1 nuevo (PlaylistsPlugin v2), validate-build en verde.
->   **No se ejecuto ninguna publicacion real** (el merge a master se reserva
->   para el usuario: `publicar.ps1`).
+>   **PUBLICADO DE VERDAD (2026-12-21): PR #32 fusionado y `builds` en v91
+>   con los 14 plugins** (incluido PlaylistsPlugin nuevo). URL publica del
+>   .cs3 verificada por hash desde la PC. Dos bugs pospublicacion corregidos:
+>   (1) `publicar.ps1` reintentaba borrar la rama local que `gh pr merge
+>   --delete-branch` ya habia borrado (error engañoso "GitHub no respondio"
+>   despues del exito) y (2) `validate-pr.yml` fallaba con PRs que no tocan
+>   modulos (manifiesto vacio) — ahora ambos tienen su guarda.
 > - **Fase 4 (documentacion): COMPLETADO** — README reparado (estaba con la
 >   codificacion corrupta) + actualizado (nota "100% creado por IA", features
 >   nuevas, secciones 6/12/13 reescritas, seccion 14 de documentacion),
 >   `docs/DLNA.md`, `docs/PLAYLISTS.md`, `docs/PUBLICACION.md` y
 >   `CHANGELOG.md` nuevos.
-> - **Pendiente para el usuario**: (1) reconectar el movil y probar DLNA y
->   listas en dispositivo; (2) disparar `publicar.ps1` cuando quiera publicar.
+> - **Pendiente para el usuario**: reconectar el movil y probar DLNA y
+>   listas en dispositivo (los plugins v91 ya estan publicados: puede
+>   actualizar CloudStream y probar la extension nueva desde ya).
 
 > Documento de planificación completo. El usuario lo pidió ANTES de editar
 > cualquier codigo. Las decisiones autonomous quedan registradas aqui con su

@@ -271,7 +271,13 @@ El workflow **validate** repetira estas comprobaciones antes de permitir el merg
     $pullExitCode = Invoke-NativeStreaming { & git pull --ff-only origin $defaultBranch }
     if ($pullExitCode -ne 0) { throw "No se pudo sincronizar la rama '$defaultBranch'." }
     if ($autoBranch) {
-        $null = Invoke-NativeText { & git branch -D $branch }
+        # gh pr merge --delete-branch puede haber borrado ya la rama local.
+        # Intentar borrarla otra vez no es un error y no debe tapar el exito
+        # de la publicacion con un "GitHub no respondio" enganoso.
+        & git rev-parse --verify --quiet "refs/heads/$branch" 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            $null = & git branch -D $branch 2>$null
+        }
     }
 
     Write-Host "PUBLICACION CORRECTA" -ForegroundColor Green

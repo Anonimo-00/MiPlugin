@@ -17,7 +17,7 @@ catálogos de streaming en español latino.
 | Dato | Valor |
 |---|---|
 | Extensiones | **14** (11 proveedores de contenido + 3 utilidades: DLNA, TimeFix y Listas) |
-| Versión publicada | la rama `builds` va por la **68** |
+| Versión publicada | la rama `builds` va por la **91** |
 | Suite funcional en vivo | **93/93 comprobaciones correctas** en la última ejecución (el total oscila entre 91 y 101 según cuántos mirrors responden) + 2 omitidas (Cloudflare) |
 | Puertos de la suite | `cinecalidad`, `flixcorn`, `flixlatam`, `gnula`, `gnulaone`, `latanime`, `pelisplushd`, `serieslan`, `sololatino`, `verpeliculasultra` (10 de 14; los de utilidad no tienen sitio que verificar) |
 | Flujo de publicación | gate local → PR → check `validate` obligatorio → protección de rama → merge → rama `builds` |
