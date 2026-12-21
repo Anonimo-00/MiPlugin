@@ -180,7 +180,13 @@ internal object SoloLatinoPlayer {
             // necesita el reproductor del sitio (que se bloquea a si mismo
             // cuando no ve que esta embebido en sololatino.net).
             val ordered = servers.sortedBy { server ->
-                if (server.url.contains("embed69")) 0 else 1
+                val url = absolute(server.url)
+                when {
+                    // EMBED69 y XuPalace (que redirige a EMBED69) responden
+                    // por HTTP; el reproductor del sitio queda de reserva.
+                    url.contains("embed69") || isXupalaceVideo(url) -> 0
+                    else -> 1
+                }
             }
             val links = LinkedHashMap<String, SoloLatinoLink>()
             val failures = LinkedHashMap<String, String>()
@@ -295,6 +301,8 @@ internal object SoloLatinoPlayer {
 
             absolute.contains("embed69") -> resolveEmbed69(absolute, pageUrl)
 
+            isXupalaceVideo(absolute) -> resolveEmbed69(embed69ForXupalace(absolute), pageUrl)
+
             // Reproductor propio del sitio: se carga en el navegador y se
             // busca el stream dentro de la pagina.
             absolute.contains("re.sololatino.net") -> resolveFembed(browser, absolute, pageUrl)
@@ -340,13 +348,16 @@ internal object SoloLatinoPlayer {
         // directo en el DOM. Si no sacan nada, se dejan como EMBED para que
         // CloudStream los resuelva con su extractor.
         for (server in servers.filter { isVidhide(it.name) || isStreamwish(it.name) }) {
-            val direct = SoloLatinoStream.resolve(server.name, server.url, server.referer)
-            var gotDirect = false
-            for (link in direct) {
-                links.putIfAbsent(link.url, link)
-                gotDirect = true
+            // Con un enlace directo ya no hace falta abrir mas reproductores en
+            // el navegador (cada uno puede tardar decenas de segundos): los
+            // demas se dejan como EMBED por si el directo falla.
+            if (links.values.none { it.kind != SoloLatinoKind.EMBED }) {
+                val direct = SoloLatinoStream.resolve(server.name, server.url, server.referer)
+                for (link in direct) {
+                    links.putIfAbsent(link.url, link)
+                }
             }
-            if (!gotDirect) {
+            if (links.values.none { it.kind != SoloLatinoKind.EMBED }) {
                 val embedUrl = Embed69.fixHost(server.url)
                 links.putIfAbsent(
                     "embed:$embedUrl",
@@ -567,6 +578,13 @@ internal object SoloLatinoPlayer {
             absolute.contains("pelisserieshoy") -> emptyList()
 
             absolute.contains("embed69") -> Embed69.resolve(absolute, pageUrl).map {
+                SoloLatinoLink(it.name, it.url, SoloLatinoKind.EMBED, referer = it.referer)
+            }
+
+            isXupalaceVideo(absolute) -> Embed69.resolve(
+                embed69ForXupalace(absolute),
+                pageUrl,
+            ).map {
                 SoloLatinoLink(it.name, it.url, SoloLatinoKind.EMBED, referer = it.referer)
             }
 
@@ -842,6 +860,24 @@ internal object SoloLatinoPlayer {
             language.contains("ESP") ||
             language.contains("SPANISH") ||
             language.contains("CASTELLANO")
+    }
+
+    /**
+     * XuPalace cambio de `/embed.php?customid=<id>` a `/video/<id>/` y ahora
+     * redirige a EMBED69 (`/f/<id>`). El boton del sitio entrega esa url con
+     * tokens de caducidad en la query; el id (`tt...`) si sirve en `/f/<id>`.
+     */
+    private val XUPALACE_VIDEO_REGEX = Regex(
+        """xupalace\.org/video/((?:tt\d+)(?:-[^/?#]+)?)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun isXupalaceVideo(url: String): Boolean =
+        XUPALACE_VIDEO_REGEX.containsMatchIn(url)
+
+    private fun embed69ForXupalace(url: String): String {
+        val id = XUPALACE_VIDEO_REGEX.find(url)?.groupValues?.get(1).orEmpty()
+        return "https://embed69.org/f/$id"
     }
 
     /** true si el reproductor es Vidhide (se resuelve en el navegador). */

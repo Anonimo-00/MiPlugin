@@ -85,81 +85,106 @@ internal object FlixLatamPlayer {
         }
 
         val links = LinkedHashMap<String, FlixLatamLink>()
-        for (server in servers) {
-            // Los dominios rotados de VidHide no los reconoce ningun
-            // extractor de CloudStream, pero su propio JavaScript publica el
-            // HLS. Se resuelve aqui para entregar una playlist reproducible.
-            //
+        // Los hosts con reproductor empaquetado (familia VidHide) suelen
+        // publicar el HLS por su API en menos de un segundo: se resuelven
+        // primero para no esperar a WebView cuando ya hay un enlace directo.
+        val ordered = servers.sortedBy { if (isPackedHost(it.url)) 0 else 1 }
+        val pending = ArrayList<com.anonimo00.shared.EmbedLink>()
+
+        for (server in ordered) {
             // Un mirror caido no puede tirar el resto: cada servidor se
             // resuelve por separado y, si falla, se sigue con el siguiente.
+            if (!isPackedHost(server.url)) {
+                pending.add(server)
+                continue
+            }
+            val sources = try {
+                PackedPlayer.resolve(server.url, server.referer)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(
+                    "FlixLatam",
+                    "No se pudo leer el reproductor ${server.url}: ${e.message}",
+                )
+                emptyList()
+            }
             var resolved = false
-            if (isPackedHost(server.url)) {
-                val sources = try {
-                    PackedPlayer.resolve(server.url, server.referer)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.w(
-                        "FlixLatam",
-                        "No se pudo leer el reproductor ${server.url}: ${e.message}",
-                    )
-                    emptyList()
+            for (source in sources) {
+                if (!source.isPlaylist) continue
+                resolved = true
+                links.putIfAbsent(
+                    source.url,
+                    FlixLatamLink(
+                        name = "${server.name} [${source.key.uppercase()}]",
+                        url = source.url,
+                        referer = source.referer,
+                        direct = true,
+                        headers = source.headers + mapOf(
+                            "User-Agent" to PackedPlayer.DESKTOP_USER_AGENT,
+                        ),
+                    ),
+                )
+            }
+            if (!resolved) pending.add(server)
+        }
+
+        // Si el HTTP no saco playlists, el WebView puede cargar el reproductor
+        // (Cloudflare bloquea el HTTP directo en algunos mirrors). Se prueba
+        // solo cuando hace falta: si ya hay un enlace directo no se pierde
+        // tiempo abriendo mirrors secundarios que pueden tardar decenas de
+        // segundos en contestar.
+        if (links.isEmpty()) {
+            var attempts = 0
+            val deadline = System.currentTimeMillis() + 25_000L
+            val stillPending = ArrayList<com.anonimo00.shared.EmbedLink>()
+            for (server in pending) {
+                // Voe sirve un reto ALTCHA que el WebView no resuelve.
+                val worthwhile = !server.url.contains("voe.sx", ignoreCase = true) &&
+                    attempts < 2 &&
+                    System.currentTimeMillis() < deadline
+                if (!worthwhile) {
+                    stillPending.add(server)
+                    continue
                 }
-                for (source in sources) {
-                    if (!source.isPlaylist) continue
-                    resolved = true
+                attempts++
+                FlixLatamWeb.load(server.url, headers = mapOf("Referer" to server.referer))
+                val m3u8 = FlixLatamWeb.extractM3u8()
+                if (m3u8.isEmpty()) {
+                    stillPending.add(server)
+                    continue
+                }
+                for (url in m3u8) {
                     links.putIfAbsent(
-                        source.url,
+                        url,
                         FlixLatamLink(
-                            name = "${server.name} [${source.key.uppercase()}]",
-                            url = source.url,
-                            referer = source.referer,
+                            name = "${server.name} [WebView]",
+                            url = url,
+                            referer = server.url,
                             direct = true,
-                            headers = source.headers + mapOf(
+                            headers = mapOf(
+                                "Referer" to server.url,
                                 "User-Agent" to PackedPlayer.DESKTOP_USER_AGENT,
                             ),
                         ),
                     )
                 }
-                // PackedPlayer usa HTTP directo, que Cloudflare bloquea. Si no
-                // saco playlists, pruebo con WebView: cargo el reproductor y
-                // extraigo el .m3u8 del DOM y de las peticiones de red
-                // interceptadas. El WebView se reutiliza entre servidores y
-                // solo se libera al descargar el plugin (beforeUnload).
-                if (!resolved) {
-                    FlixLatamWeb.load(server.url, headers = mapOf("Referer" to server.referer))
-                    val m3u8 = FlixLatamWeb.extractM3u8()
-                    for (url in m3u8) {
-                        resolved = true
-                        links.putIfAbsent(
-                            url,
-                            FlixLatamLink(
-                                name = "${server.name} [WebView]",
-                                url = url,
-                                referer = server.url,
-                                direct = true,
-                                headers = mapOf(
-                                    "Referer" to server.url,
-                                    "User-Agent" to PackedPlayer.DESKTOP_USER_AGENT,
-                                ),
-                            ),
-                        )
-                    }
-                }
             }
+            pending.clear()
+            pending.addAll(stillPending)
+        }
 
-            // Si el JavaScript no se pudo leer, se entrega el enlace original:
-            // lo pueden resolver los extractores de CloudStream.
-            if (!resolved) {
-                links.putIfAbsent(
-                    server.url,
-                    FlixLatamLink(
-                        name = server.name,
-                        url = Embed69.fixHost(server.url),
-                        referer = server.referer,
-                    ),
-                )
-            }
+        // Si el JavaScript no se pudo leer, se entrega el enlace original:
+        // lo pueden resolver los extractores de CloudStream.
+        for (server in pending) {
+            links.putIfAbsent(
+                server.url,
+                FlixLatamLink(
+                    name = server.name,
+                    url = Embed69.fixHost(server.url),
+                    referer = server.referer,
+                ),
+            )
         }
         return links.values.toList()
     }
