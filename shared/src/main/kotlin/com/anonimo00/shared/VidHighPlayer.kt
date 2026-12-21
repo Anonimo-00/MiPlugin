@@ -33,6 +33,8 @@ internal object VidHighPlayer {
     private val PLAYER_HOSTS = listOf(
         "vidhigh-play.com",
         "vidhigh-player.com",
+        "vidhigh-embed.com",
+        "vidhigh-stream.com",
     )
 
     /**
