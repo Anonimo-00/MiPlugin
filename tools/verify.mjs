@@ -669,8 +669,13 @@ function needsBrowser(text) {
   return null;
 }
 
-/** Hosts del player SPA de VidHigh (el dominio actual es `vidhigh-player.com`). */
-const VIDHIGH_HOSTS = ["vidhigh-play.com", "vidhigh-player.com"];
+/** Hosts del player SPA de VidHigh (dominios actuales y heredados). */
+const VIDHIGH_HOSTS = [
+  "vidhigh-play.com",
+  "vidhigh-player.com",
+  "vidhigh-embed.com",
+  "vidhigh-stream.com",
+];
 
 /** true si el hostname pertenece al player SPA de VidHigh. */
 function isVidHighHost(host) {
