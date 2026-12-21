@@ -79,6 +79,24 @@ class LocalHttpServer {
         private set
 
     /**
+     * IP con la que queda restringido el servidor (la del televisor
+     * emparejado). `null` = abierto a toda la red local, que es el
+     * comportamiento historico.
+     *
+     * Con una sesion activa solo deben pedir videos el televisor y, como
+     * maximo, el propio movil: cerrar el resto evita que cualquier otro
+     * dispositivo de la red descargue el contenido si descubre el puerto.
+     */
+    @Volatile
+    private var allowedIp: String? = null
+
+    /** Limita el servidor a una IP (`null` para volver a abrirlo a la red). */
+    fun restrictTo(ip: String?) {
+        allowedIp = ip?.trim()?.takeIf { it.isNotEmpty() }
+        Log.d(TAG, if (allowedIp == null) "Servidor HTTP abierto a la red local" else "Servidor HTTP restringido a $allowedIp")
+    }
+
+    /**
      * Arranca el servidor si no esta en marcha (o si cambio la IP).
      *
      * @return true si el servidor esta escuchando.
@@ -168,6 +186,23 @@ class LocalHttpServer {
 
     /** Atiende una peticion HTTP. */
     private fun handle(client: Socket) {
+        // Endurecimiento: con una IP permitida (la del TV emparejado), las
+        // conexiones de cualquier otro host se cierran sin responder ni
+        // siquiera leer la peticion. Localhost siempre puede.
+        val allow = allowedIp
+        if (allow != null) {
+            val remote = runCatching { client.inetAddress?.hostAddress }.getOrNull()
+            val local = remote != null && (
+                remote == allow ||
+                    remote.startsWith("127.") ||
+                    remote == "::1" || remote == "0:0:0:0:0:0:0:1"
+                )
+            if (!local) {
+                Log.d(TAG, "Conexion rechazada (no es la IP del TV): ${remote ?: "?"}")
+                runCatching { client.close() }
+                return
+            }
+        }
         runCatching {
             client.use { socket ->
                 val input = BufferedInputStream(socket.getInputStream())

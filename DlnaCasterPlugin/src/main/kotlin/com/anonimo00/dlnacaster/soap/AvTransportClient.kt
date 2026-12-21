@@ -53,7 +53,8 @@ object AvTransportClient {
             val upnp = upnpError()
             if (upnp != null) return upnp
             return when (code) {
-                401, 403 -> "el televisor pide autorizacion (HTTP $code)"
+                401, 403 -> "el televisor pide autorizacion: acepta en la tele el " +
+                    "aviso de permiso de conexion (HTTP $code)"
                 404 -> "el televisor no encuentra el servicio (HTTP 404)"
                 500 -> "el televisor ha rechazado la orden (HTTP 500)"
                 0 -> "no se ha podido contactar con el televisor"
@@ -375,26 +376,47 @@ object AvTransportClient {
         subtitleUrl: String?,
         mimeType: String,
     ): Pair<Result, Result> {
-        // Parar lo anterior: el Samsung bloquea el transporte mientras carga
-        // lo que tenia puesto (error 705). Se espera a que termine la
-        // transicion antes de mandar la URI nueva.
-        runCatching { stop(device) }
-        pause(700)
+        // Samsung (AllShare/Tizen): un SetAVTransportURI con metadatos DIDL
+        // falla con HTTP 500 y deja el transporte en un estado roto del que
+        // solo sale un SetAVTransportURI con la URI VACIA: hasta entonces
+        // todo contesta 402, incluso GetTransportInfo (verificado en un
+        // Samsung Tizen real el 2026-12-21). Por eso el reset va SIEMPRE
+        // primero y los metadatos se omiten desde el principio.
+        if (isSamsung(device)) {
+            resetTransport(device)
+        } else {
+            // Parar lo anterior: el Samsung bloquea el transporte mientras
+            // carga lo que tenia puesto (error 705). Se espera a que termine
+            // la transicion antes de mandar la URI nueva.
+            runCatching { stop(device) }
+            pause(700)
+        }
 
-        // `allowMetadata` solo se desactiva cuando el TV rechaza 402. A partir
-        // de ese momento se conserva en las siguientes recuperaciones: un 705
-        // no debe volver a introducir el DIDL-Lite que ya estaba rechazando.
-        var allowMetadata = true
-        val initialLoad = loadUri(
+        // `allowMetadata` solo se desactiva cuando el TV rechaza 402 (o en
+        // Samsung, desde el inicio). Se conserva en las siguientes
+        // recuperaciones: un 705 no debe volver a introducir el DIDL-Lite que
+        // ya estaba rechazando.
+        var allowMetadata = !isSamsung(device)
+        var initialLoad = loadUri(
             device, mediaUrl, title, subtitleUrl, mimeType, allowMetadata,
         )
+        if (!initialLoad.result.ok) {
+            // Fallo puntual (705/701 residual del estado anterior): una vez
+            // mas con el transporte limpio suele bastar.
+            resetTransport(device)
+            initialLoad = loadUri(
+                device, mediaUrl, title, subtitleUrl, mimeType, allowMetadata,
+            )
+        }
         var set = initialLoad.result
         allowMetadata = initialLoad.allowMetadata
         if (!set.ok) return set to set
 
-        // El TV necesita tiempo para descargar y validar la URI. Mandar Play
-        // en el mismo instante produce 402 Invalid Args en los Tizen.
-        pause(900)
+        // El TV necesita tiempo para descargar y validar la URI (hace HEAD y
+        // GET antes de aceptar el Play). Se sondea su estado en vez de esperar
+        // un fijo: en los Tizen 900 ms no bastan y el Play falla con 402.
+        waitForReady(device)
+
         val recovery = recoverPlayCycle(
             playOnce = { playWhenReady(device) },
             reloadUri = { withMetadata ->
@@ -412,8 +434,142 @@ object AvTransportClient {
             wait = { pause(it) },
         )
         set = recovery.set
-        val play = recovery.play
+        var play = recovery.play
+
+        // Ultimo recurso: 402 en el Play sin metadatos de por medio = el
+        // transporte esta sucio (típico despues de un cast fallido anterior).
+        // Un reset + recarga + espera + Play resuelve esos casos.
+        if (!play.ok && play.isInvalidArgs() && !recovery.allowMetadata) {
+            resetTransport(device)
+            val reloaded = loadUri(
+                device, mediaUrl, title, subtitleUrl, mimeType, false,
+            )
+            if (reloaded.result.ok) {
+                waitForReady(device)
+                val retry = playWhenReady(device)
+                if (retry.ok) {
+                    set = reloaded.result
+                    play = retry
+                }
+            }
+        }
         return set to play
+    }
+
+    /**
+     * Estados del transporte en los que el televisor admite el `Play`.
+     *
+     * Tras un `SetAVTransportURI` correcto el TV pasa por TRANSITIONING
+     * mientras abre la URL y termina en STOPPED: ese es el momento de pedir
+     * la reproduccion.
+     */
+    private val READY_STATES = setOf("STOPPED", "NO_MEDIA_PRESENT")
+
+    /**
+     * Espera a que el televisor este listo para el `Play` sondeando
+     * [getTransportInfo].
+     *
+     * Si el sondeo falla o el TV no llega a estar listo en [timeoutMs] se
+     * continua igualmente: es preferible un Play arriesgado (que las
+     * recuperaciones de [recoverPlayCycle] pueden corregir) a no reproducir
+     * nada.
+     */
+    private fun waitForReady(
+        device: UpnpDevice,
+        timeoutMs: Long = 8_000,
+        stepMs: Long = 500,
+    ) {
+        // Margen fijo inicial: el estado puede tardar un instante en pasar de
+        // NO_MEDIA_PRESENT al que refleja la URI ya cargada.
+        pause(600)
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val info = getTransportInfo(device)
+            if (!info.ok) return
+            if (info.state.uppercase() in READY_STATES) return
+            pause(stepMs)
+        }
+    }
+
+    /** Estado del transporte que devuelve `GetTransportInfo`. */
+    data class TransportInfo(
+        val ok: Boolean,
+        /** STOPPED, PLAYING, PAUSED_PLAYBACK, TRANSITIONING, NO_MEDIA_PRESENT... */
+        val state: String,
+    )
+
+    /** Posicion y pista que devuelve `GetPositionInfo`. */
+    data class PositionInfo(
+        val ok: Boolean,
+        /** Posicion actual en milisegundos (RelTime). */
+        val relTimeMs: Long,
+        /** Duracion total de la pista en milisegundos (TrackDuration). */
+        val durationMs: Long,
+        /** URI de la pista cargada (TrackURI). */
+        val trackUri: String,
+    )
+
+    /** Consulta el estado del transporte (lectura, no modifica nada). */
+    fun getTransportInfo(device: UpnpDevice): TransportInfo {
+        val result = send(
+            device, "GetTransportInfo", "<InstanceID>0</InstanceID>",
+            detailLimit = 1_000,
+        )
+        if (!result.ok) return TransportInfo(false, "")
+        return TransportInfo(true, parseTag(result.detail, "CurrentTransportState"))
+    }
+
+    /** Consulta la posicion de reproduccion (lectura, no modifica nada). */
+    fun getPositionInfo(device: UpnpDevice): PositionInfo {
+        val result = send(
+            device, "GetPositionInfo", "<InstanceID>0</InstanceID>",
+            detailLimit = 8_000,
+        )
+        if (!result.ok) return PositionInfo(false, 0, 0, "")
+        return PositionInfo(
+            ok = true,
+            relTimeMs = parseUpnpTime(parseTag(result.detail, "RelTime")),
+            durationMs = parseUpnpTime(parseTag(result.detail, "TrackDuration")),
+            trackUri = parseTag(result.detail, "TrackURI"),
+        )
+    }
+
+    /** Valor del primer elemento `<tag>...</tag>` del sobre SOAP. */
+    internal fun parseTag(xml: String, tag: String): String =
+        Regex("<$tag>\\s*([^<]*?)\\s*</$tag>").find(xml)?.groupValues?.get(1).orEmpty()
+
+    /** Formatea milisegundos como tiempo UPnP `h:mm:ss` (lo pide el Seek). */
+    internal fun formatUpnpTime(ms: Long): String {
+        val total = (ms / 1000).coerceAtLeast(0)
+        val hours = total / 3600
+        val minutes = (total % 3600) / 60
+        val seconds = total % 60
+        return String.format(java.util.Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    }
+
+    /**
+     * Convierte un tiempo UPnP (`h:mm:ss` o `h:mm:ss.SSS`) a milisegundos.
+     *
+     * Los televisores contestan `GetPositionInfo` con ese formato (y a veces
+     * con centésimas en vez de milisegundos); cualquier forma invalida
+     * devuelve 0 en lugar de lanzar excepcion.
+     */
+    internal fun parseUpnpTime(value: String): Long {
+        val trimmed = value.trim()
+        if (trimmed.isEmpty() || trimmed == "0" ) return 0
+        val parts = trimmed.split(":")
+        if (parts.isEmpty() || parts.size > 3) return 0
+        return try {
+            when (parts.size) {
+                1 -> parts[0].trim().toDouble() * 1000.0
+                2 -> parts[0].trim().toDouble() * 60_000.0 + parts[1].trim().toDouble() * 1000.0
+                else -> parts[0].trim().toDouble() * 3_600_000.0 +
+                    parts[1].trim().toDouble() * 60_000.0 +
+                    parts[2].trim().toDouble() * 1000.0
+            }.toLong()
+        } catch (_: NumberFormatException) {
+            0
+        }
     }
 
     /**
@@ -598,8 +754,20 @@ object AvTransportClient {
             "</s:Body>" +
             "</s:Envelope>"
 
-    /** Envia la peticion SOAP al controlURL del televisor. */
-    private fun send(device: UpnpDevice, action: String, body: String): Result = runCatching {
+    /**
+     * Envia la peticion SOAP al controlURL del televisor.
+     *
+     * [detailLimit] limita cuantos caracteres de la respuesta se guardan en
+     * [Result.detail]. Los fallos SOAP son cortos, pero las respuestas de
+     * lectura (GetPositionInfo lleva el DIDL completo de la pista) pueden ser
+     * largas: para ellas se pasa un limite mayor.
+     */
+    private fun send(
+        device: UpnpDevice,
+        action: String,
+        body: String,
+        detailLimit: Int = 400,
+    ): Result = runCatching {
         // Sin proxy: el televisor esta en la red local y un proxy configurado
         // en la app no sabria llegar hasta el.
         val connection = (URL(device.controlUrl).openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
@@ -627,7 +795,7 @@ object AvTransportClient {
             }.getOrDefault("")
             val ok = code in 200..299
             Log.d(TAG, "SOAP $action -> $code ${if (!ok) response.take(200) else ""}")
-            Result(ok, code, response.take(400))
+            Result(ok, code, response.take(detailLimit))
         } finally {
             connection.disconnect()
         }
@@ -636,19 +804,37 @@ object AvTransportClient {
     }.getOrElse { Result(false, 0, it.message.orEmpty()) }
 
     /**
+     * Prefijos de modelo de los televisores Samsung (UN40..., QN90...,
+     * TU70..., UE55...): sirven para reconocerlos aunque el descriptor no
+     * traiga el fabricante.
+     */
+    private val SAMSUNG_TV_MODEL = Regex("^(UN|QA|QN|TU|UE)\\d", RegexOption.IGNORE_CASE)
+
+    /**
+     * true si el dispositivo es (o parece ser) un televisor Samsung.
+     *
+     * Los Samsung (AllShare/Tizen) tienen rarezas verificadas que obligan a
+     * tratarlos aparte: rechazan con HTTP 500 el `SetAVTransportURI` con
+     * metadatos DIDL y dejan el transporte en un estado roto hasta que una URI
+     * vacia lo limpia; ademas necesitan validar la URL (HEAD/GET) antes de
+     * aceptar el `Play`.
+     */
+    internal fun isSamsung(device: UpnpDevice): Boolean =
+        device.manufacturer?.contains("Samsung", ignoreCase = true) == true ||
+            device.modelName?.let { SAMSUNG_TV_MODEL.containsMatchIn(it) } == true ||
+            device.friendlyName.contains("Samsung", ignoreCase = true) ||
+            device.server?.contains("Samsung", ignoreCase = true) == true
+
+    /**
      * User-Agent que se manda al televisor.
      *
      * Los televisores Samsung (AllShare Server) ignoran las peticiones cuyo
      * User-Agent no sea uno de los suyos: contestan HTTP 500 a cualquier
      * orden y el aviso de "aceptar conexion" no aparece nunca en la pantalla.
      */
-    private fun userAgentOf(device: UpnpDevice): String {
-        val isSamsung = device.manufacturer?.contains("Samsung", ignoreCase = true) == true ||
-            device.modelName?.contains("Samsung", ignoreCase = true) == true ||
-            device.friendlyName.contains("Samsung", ignoreCase = true) ||
-            device.server?.contains("Samsung", ignoreCase = true) == true
-        return if (isSamsung) "Samsung UPnP Agent/1.0" else "Android/UPnP/1.0 CloudStream/1.0"
-    }
+    private fun userAgentOf(device: UpnpDevice): String =
+        if (isSamsung(device)) "Samsung UPnP Agent/1.0"
+        else "Android/UPnP/1.0 CloudStream/1.0"
 
     /** Escapa los caracteres especiales de XML. */
     private fun escape(value: String): String {

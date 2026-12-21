@@ -121,6 +121,161 @@ object PlayerBridge {
         }
     }
 
+    /** Reanuda la reproduccion local. */
+    fun playLocal(activity: Activity) {
+        val root = activity.window?.decorView?.findViewById<ViewGroup>(android.R.id.content)
+            ?: return
+        val exo = exoPlayerOf(root) ?: return
+        runCatching {
+            val method = exo.javaClass.methods.firstOrNull {
+                it.name == "play" && it.parameterCount == 0
+            } ?: return
+            method.invoke(exo)
+        }
+    }
+
+    /** Mueve la reproduccion local a [positionMs] milisegundos. */
+    fun seekLocal(activity: Activity, positionMs: Long) {
+        val root = activity.window?.decorView?.findViewById<ViewGroup>(android.R.id.content)
+            ?: return
+        val exo = exoPlayerOf(root) ?: return
+        runCatching {
+            val method = exo.javaClass.methods.firstOrNull {
+                it.name == "seekTo" && it.parameterCount == 1 &&
+                    it.parameterTypes[0] == java.lang.Long.TYPE
+            } ?: return
+            method.invoke(exo, positionMs)
+        }
+    }
+
+    /**
+     * Silencia el reproductor local dejándolo reproduciendo.
+     *
+     * Es la pieza central de la sincronizacion "gemelo": con la TV sonando,
+     * el movil sigue reproduciendo en silencio asi sus botones nativos de
+     * CloudStream (play/pausa/seek) producen cambios de estado que se pueden
+     * reflejar en la television, y al desconectar el sonido vuelve solo.
+     */
+    fun muteLocal(activity: Activity) = setLocalVolume(activity, 0f)
+
+    /** Devuelve el sonido al movil (volumen normal del reproductor). */
+    fun unmuteLocal(activity: Activity) = setLocalVolume(activity, 1f)
+
+    /** true si el reproductor local esta muteado (null si no se pudo leer). */
+    fun isMutedLocal(activity: Activity): Boolean? {
+        val root = activity.window?.decorView?.findViewById<ViewGroup>(android.R.id.content)
+            ?: return null
+        val exo = exoPlayerOf(root) ?: return null
+        return runCatching {
+            val method = exo.javaClass.methods.firstOrNull {
+                it.name == "getVolume" && it.parameterCount == 0
+            } ?: return null
+            (method.invoke(exo) as? Float)?.let { it <= 0.01f }
+        }.getOrNull()
+    }
+
+    private fun setLocalVolume(activity: Activity, volume: Float) {
+        val root = activity.window?.decorView?.findViewById<ViewGroup>(android.R.id.content)
+            ?: return
+        val exo = exoPlayerOf(root) ?: return
+        runCatching {
+            val method = exo.javaClass.methods.firstOrNull {
+                it.name == "setVolume" && it.parameterCount == 1 &&
+                    it.parameterTypes[0] == java.lang.Float.TYPE
+            } ?: return
+            method.invoke(exo, volume)
+        }
+    }
+
+    /** Estado del reproductor local, para el control de sincronizacion. */
+    data class PlayerState(
+        /** true si esta reproduciendo (playWhenReady). */
+        val playing: Boolean,
+        /** Posicion actual en milisegundos. */
+        val positionMs: Long,
+        /** Duracion del contenido en milisegundos (0 si se desconoce). */
+        val durationMs: Long,
+        /** true si la reproduccion ha llegado (casi) al final. */
+        val atEnd: Boolean,
+    )
+
+    /** Lectura del estado del ExoPlayer (null si no hay reproductor). */
+    fun playerState(activity: Activity): PlayerState? {
+        val root = activity.window?.decorView?.findViewById<ViewGroup>(android.R.id.content)
+            ?: return null
+        val exo = exoPlayerOf(root) ?: return null
+        return runCatching {
+            val playing = exo.javaClass.methods
+                .firstOrNull { it.name == "getPlayWhenReady" && it.parameterCount == 0 }
+                ?.invoke(exo) as? Boolean ?: false
+            val position = exo.javaClass.methods
+                .firstOrNull { it.name == "getCurrentPosition" && it.parameterCount == 0 }
+                ?.invoke(exo) as? Long ?: 0L
+            val duration = exo.javaClass.methods
+                .firstOrNull { it.name == "getDuration" && it.parameterCount == 0 }
+                ?.invoke(exo) as? Long ?: 0L
+            PlayerState(
+                playing = playing,
+                positionMs = position,
+                durationMs = duration,
+                atEnd = duration > 0 && position >= duration - 1_500,
+            )
+        }.getOrNull()
+    }
+
+    /**
+     * Identidad del episodio que se esta reproduciendo, para escribir en el
+     * "continuar viendo" / "reproducido" de CloudStream lo que se ve en la TV.
+     *
+     * Se lee por reflexion del fragment del reproductor (`viewModel.state.
+     * generatorState.id` y los campos `currentMeta`/`nextMeta`), igual que el
+     * resto del puente: si una version futura de CloudStream cambia la forma
+     * interna, esto devuelve null y la integracion se desactiva sin mas.
+     */
+    data class EpisodeRefs(
+        val id: Int?,
+        val currentMeta: Any?,
+        val nextMeta: Any?,
+    )
+
+    fun episodeRefs(activity: Activity): EpisodeRefs? {
+        val root = activity.window?.decorView?.findViewById<ViewGroup>(android.R.id.content)
+            ?: return null
+        val fragment = findPlayerFragment(root) ?: return null
+        return runCatching {
+            val viewModel = noArgMethod(fragment, "getViewModel")
+            val state = viewModel?.let { noArgMethod(it, "getState") }
+            val generatorState = state?.let { noArgMethod(it, "getGeneratorState") }
+            val id = generatorState?.let { noArgMethod(it, "getId") } as? Int
+            val current = noArgMethod(fragment, "getCurrentMeta")
+                ?: readFieldAnywhere(fragment, "currentMeta")
+            val next = noArgMethod(fragment, "getNextMeta")
+                ?: readFieldAnywhere(fragment, "nextMeta")
+            EpisodeRefs(id, current, next)
+        }.getOrNull()
+    }
+
+    /** Invoca un getter sin argumentos (null si no existe o falla). */
+    private fun noArgMethod(target: Any, name: String): Any? = runCatching {
+        target.javaClass.methods.firstOrNull {
+            it.name == name && it.parameterCount == 0
+        }?.invoke(target)
+    }.getOrNull()
+
+    /** Lee un campo privado recorriendo la jerarquia de superclases. */
+    private fun readFieldAnywhere(target: Any, name: String): Any? {
+        var clazz: Class<*>? = target.javaClass
+        while (clazz != null) {
+            val field = clazz.declaredFields.firstOrNull { it.name == name }
+            if (field != null) {
+                field.isAccessible = true
+                return runCatching { field.get(target) }.getOrNull()
+            }
+            clazz = clazz.superclass
+        }
+        return null
+    }
+
     /** Clasifica una URL (o URI) segun su esquema. */
     private fun sourceOf(context: Context, url: String, name: String?): PlaybackSource? {
         val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return null
@@ -192,7 +347,16 @@ object PlayerBridge {
      * Ojo: `PlayerView.getPlayer()` devuelve el ExoPlayer, no el CS3IPlayer.
      * El CS3IPlayer vive en el fragment (`AbstractPlayerFragment.getPlayer()`).
      */
-    private fun findCs3Player(root: ViewGroup): Any? {
+    private fun findCs3Player(root: ViewGroup): Any? =
+        findPlayerFragment(root)?.let { playerOf(it) }
+
+    /**
+     * El fragment del reproductor que esta en pantalla (el que tiene un
+     * player vivo). Se expone aparte porque la integracion con el
+     * "continuar viendo" necesita el fragment completo (de el salen el id del
+     * episodio y los metadatos), no solo el player.
+     */
+    private fun findPlayerFragment(root: ViewGroup): Any? {
         val activity = root.context as? Activity ?: return null
         val manager = runCatching {
             val method = activity.javaClass.methods.firstOrNull {
@@ -207,7 +371,7 @@ object PlayerBridge {
             val player = playerOf(fragment)
             if (player != null) {
                 Log.d(TAG, "Reproductor encontrado: ${player.javaClass.name}")
-                return player
+                return fragment
             }
         }
         Log.d(TAG, "No se ha encontrado ningun reproductor activo")

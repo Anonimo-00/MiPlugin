@@ -37,6 +37,20 @@ try {
     changedFiles = git(["diff", "--cached", "--name-only", "HEAD"]);
   } else if (args[0] === "--working-tree") {
     changedFiles = git(["diff", "--name-only", "HEAD"]);
+  } else if (args[0] === "--status") {
+    // Validacion local antes de commit: todo lo modificado o sin rastrear.
+    // Se devuelve como texto (con saltos de linea) porque el posprocesado
+    // comun de abajo espera una cadena, no un array.
+    changedFiles = git(["status", "--porcelain", "--untracked-files=all"])
+      .split("\n")
+      .map((line) => {
+        let file = line.slice(3).trim();
+        // Los renombrados vienen como "old -> new": queda el destino.
+        if (file.includes(" -> ")) file = file.split(" -> ").pop().trim();
+        return file.replace(/^"|"$/g, "");
+      })
+      .filter(Boolean)
+      .join("\n");
   } else {
     changedFiles = git([
       "diff",
