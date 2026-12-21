@@ -1159,10 +1159,17 @@ internal class SoloLatinoBrowser internal constructor() {
 
     suspend fun html(url: String, waitSelector: String? = null): String {
         // Una pagina que ya se tiene no se vuelve a pedir: el sitio bloquea
-        // las rafagas de peticiones.
-        SoloLatinoWeb.cached(url)?.let {
-            Log.d(SoloLatinoWeb.TAG, "html de la cache (${it.length} chars): $url")
-            return it
+        // las rafagas de peticiones. Con forceReload se ignora la cache: el
+        // HTML guardado trae tokens caducados y volver a leerlo solo repite
+        // el fallo. La pagina fresca que se cargue a continuacion rellena la
+        // cache de nuevo (remember) y forceReload se apaga al terminar.
+        if (!SoloLatinoWeb.forceReload) {
+            SoloLatinoWeb.cached(url)?.let {
+                Log.d(SoloLatinoWeb.TAG, "html de la cache (${it.length} chars): $url")
+                return it
+            }
+        } else {
+            Log.d(SoloLatinoWeb.TAG, "forceReload activo: se ignora la cache: $url")
         }
         // Cupo de peticiones: si se han hecho muchas seguidas se espera a que
         // se libere una, en vez de preguntar y que el sitio lo tome como un
@@ -1172,7 +1179,12 @@ internal class SoloLatinoBrowser internal constructor() {
         var attempt = 1
         while (attempt <= MAX_ATTEMPTS) {
             try {
-                return loadPage(url, waitSelector)
+                val result = loadPage(url, waitSelector)
+                // Cargada la pagina fresca, la cache ya tiene datos validos:
+                // se apaga forceReload para que las siguientes peticiones
+                // vuelvan a usar la cache.
+                SoloLatinoWeb.forceReload = false
+                return result
             } catch (error: SoloLatinoBrowserRejectedException) {
                 lastError = error
                 Log.w(
@@ -1219,7 +1231,13 @@ internal class SoloLatinoBrowser internal constructor() {
         // no need to ask for it again.
         val current = SoloLatinoWeb.pageUrl()
         val target = url.substringBefore("#")
-        if (SoloLatinoWeb.normalizeUrl(current) == SoloLatinoWeb.normalizeUrl(target)) {
+        // Con forceReload no se reutiliza la pagina que haya cargada: se
+        // vuelve a pedir aunque el WebView ya este en esa url (su DOM puede
+        // ser el mismo que acaba de fallar).
+        if (
+            !SoloLatinoWeb.forceReload &&
+            SoloLatinoWeb.normalizeUrl(current) == SoloLatinoWeb.normalizeUrl(target)
+        ) {
             val dom = readStableDom(waitSelector)
             if (dom.isNotBlank()) {
                 Log.d(SoloLatinoWeb.TAG, "html ya cargado (${dom.length} chars): $url")
@@ -1417,18 +1435,46 @@ internal class SoloLatinoBrowser internal constructor() {
                     delay(500)
                     continue
                 }
-                if (dom == last) stable++ else stable = 0
-                last = dom
-                if (waitSelector == null) {
-                    if (stable >= 1) return dom
-                } else if (hasElement(waitSelector)) {
-                    Log.d(SoloLatinoWeb.TAG, "elemento encontrado ($waitSelector)")
+                if (waitSelector != null) {
+                    if (hasElement(waitSelector)) {
+                        Log.d(SoloLatinoWeb.TAG, "elemento encontrado ($waitSelector)")
+                        return dom
+                    }
+                } else if (hasContentMarker()) {
+                    // M2: el contenido util (tarjetas del catalogo, paginacion
+                    // o JSON-LD de la ficha) ya esta renderizado: se devuelve
+                    // la pagina sin esperar a que el DOM deje de cambiar.
                     return dom
+                } else {
+                    // Ultimo recurso: esperar a que el DOM se estabilice.
+                    if (dom == last) stable++ else stable = 0
+                    last = dom
+                    if (stable >= 1) return dom
                 }
             }
             delay(350)
         }
         return last
+    }
+
+    /**
+     * M2: marcas de que el contenido util ya esta renderizado y la pagina se
+     * puede parsear sin esperar a que el DOM deje de cambiar.
+     *
+     * - `div.card`: tarjetas de catalogos y buscador.
+     * - `link[rel=next]`: paginacion de los catalogos.
+     * - `script[type="application/ld+json"]`: datos schema.org de las fichas.
+     *
+     * Si ninguna aparece (por ejemplo una pagina de error o un reto de
+     * Cloudflare), se devuelve false y [readStableDom] cae en la espera de
+     * estabilidad, que es el comportamiento anterior.
+     */
+    private suspend fun hasContentMarker(): Boolean {
+        val script = "(()=>{const s=['div.card','link[rel=next]'," +
+            "'script[type=\"application/ld+json\"]'];" +
+            "for(const x of s){if(document.querySelector(x))return '1';}return '0';})()"
+        val result = runCatching { eval(script) }.getOrNull().orEmpty().trim()
+        return result == "1"
     }
 
     /**
