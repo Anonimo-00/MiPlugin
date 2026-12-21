@@ -21,6 +21,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.lang.ref.WeakReference
+import org.json.JSONTokener
 
 /**
  * WebView minimal para FlixLatam: carga reproductores protegidos por Cloudflare
@@ -100,8 +101,8 @@ internal object FlixLatamWeb {
         synchronized(interceptedStreams) { interceptedStreams.clear() }
         val web = ensureView()
         val started = System.currentTimeMillis()
-        val previous = evalRaw("location.href") ?: ""
-        val previousDoc = evalRaw("String(performance.timeOrigin||0)") ?: ""
+        val previous = decode(evalRaw("location.href"))
+        val previousDoc = decode(evalRaw("String(performance.timeOrigin||0)"))
 
         withContext(Dispatchers.Main) {
             web.loadUrl(url, headers)
@@ -111,11 +112,15 @@ internal object FlixLatamWeb {
         val deadline = started + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             delay(150)
-            val state = evalRaw(
-                "String(performance.timeOrigin||0)" +
-                    "String.fromCharCode(1)+location.href" +
-                    "String.fromCharCode(1)+document.readyState",
-            ) ?: ""
+            // evaluateJavascript devuelve el resultado como JSON (con comillas):
+            // hay que decodificarlo o `document.readyState` nunca vale "complete".
+            val state = decode(
+                evalRaw(
+                    "String(performance.timeOrigin||0)" +
+                        "String.fromCharCode(1)+location.href" +
+                        "String.fromCharCode(1)+document.readyState",
+                ),
+            )
             val parts = state.split('\u0001')
             if (parts.size < 3) continue
             val docId = parts[0]
@@ -180,11 +185,14 @@ internal object FlixLatamWeb {
         )
         for (match in srcRegex.findAll(dom)) {
             val url = match.groupValues[1]
-            if (url.contains(".m3u8")) found.add(url)
+            if (isStreamUrl(url)) found.add(url)
         }
 
-        // URLs .m3u8 sueltas en el HTML/JS
-        val urlRegex = Regex("""https?://[^"'\\\s\\]+\.m3u8[^"'\\\s\\]*""", RegexOption.IGNORE_CASE)
+        // URLs .m3u8 / master.txt sueltas en el HTML/JS
+        val urlRegex = Regex(
+            """https?://[^"'\\\s\\]+(?:\.m3u8|/master\.txt|master\.m3u8)(?:\?[^"'\\\s\\]*)?[^"'\\\s\\]*""",
+            RegexOption.IGNORE_CASE,
+        )
         for (match in urlRegex.findAll(dom)) {
             found.add(match.value)
         }
@@ -246,7 +254,7 @@ internal object FlixLatamWeb {
                 request: WebResourceRequest?,
             ): WebResourceResponse? {
                 val url = request?.url?.toString() ?: return null
-                if (url.contains(".m3u8", ignoreCase = true)) {
+                if (isStreamUrl(url)) {
                     synchronized(interceptedStreams) {
                         if (interceptedStreams.size < 30 && url !in interceptedStreams) {
                             interceptedStreams.add(url)
@@ -290,7 +298,22 @@ internal object FlixLatamWeb {
     }
 
     private suspend fun currentDom(): String =
-        evalRaw("document.documentElement.outerHTML") ?: ""
+        decode(evalRaw("document.documentElement.outerHTML"))
+
+    /** Decodifica el JSON que devuelve `evaluateJavascript`. */
+    private fun decode(raw: String?): String =
+        runCatching { JSONTokener(raw ?: "null").nextValue() }
+            .getOrNull()?.toString().orEmpty()
+
+    /** true si la URL es una playlist HLS (los players usan tambien `.txt`). */
+    private fun isStreamUrl(url: String): Boolean {
+        val clean = url.substringBefore('?').substringBefore('#')
+        val lower = clean.lowercase()
+        return lower.contains(".m3u8") ||
+            lower.endsWith("master.txt") ||
+            lower.contains("/master.txt") ||
+            lower.contains("/play/") && lower.endsWith(".txt")
+    }
 
     private fun normalizeUrl(url: String): String =
         url.substringBefore("#").substringBefore("?").trim()

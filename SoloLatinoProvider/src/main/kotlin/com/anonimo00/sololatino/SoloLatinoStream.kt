@@ -1,6 +1,7 @@
 package com.anonimo00.sololatino
 
 import android.webkit.CookieManager
+import com.anonimo00.shared.PackedPlayer
 import com.lagradost.cloudstream3.utils.getAndUnpack
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -32,6 +33,23 @@ internal object SoloLatinoStream {
     /** Tiempo maximo para comprobar que una fuente responde. */
     private const val VERIFY_TIMEOUT_MS = 3_000L
 
+    /**
+     * Tiempo que se espera a que el reproductor publique sus fuentes.
+     *
+     * Los mirrors de StreamWish (hglink...) ya no las dejan en el HTML
+     * inicial: la pagina es un "Loading..." que por JavaScript pide el
+     * reproductor real (JWPlayer) y este recien entonces pide la playlist.
+     */
+    private const val WAIT_SOURCES_MS = 12_000L
+
+    /** Hosts del player SPA VidHigh que resuelve [PackedPlayer]. */
+    private val VIDHIGH_HOSTS = listOf(
+        "vidhigh-play.com",
+        "vidhigh-player.com",
+        "vidhigh-embed.com",
+        "vidhigh-stream.com",
+    )
+
     /** Fuentes que el reproductor deja en su javascript. */
     private val SOURCE_REGEX = Regex("\"(hls\\d*|file)\"\\s*:\\s*\"([^\"]+)\"")
 
@@ -59,28 +77,120 @@ internal object SoloLatinoStream {
             return emptyList()
         }
 
-        // Primero se leen las fuentes del javascript de la pagina: es
-        // inmediato y no hay que esperar a que el reproductor falle.
-        val extracted = extractSources(SoloLatinoWeb.currentDom(), playerUrl)
-        if (extracted.isNotEmpty()) {
+        // Camino SPA (VidHigh): la pagina redirige a vidhigh-player.com y las
+        // fuentes no estan en el DOM sino en su API (`/api/stream/tracking`).
+        var finalUrl = SoloLatinoWeb.pageUrl().ifBlank { playerUrl }
+        val packed = packedLinks(name, finalUrl, referer)
+        if (packed.isNotEmpty()) {
             android.util.Log.d(
                 SoloLatinoWeb.TAG,
-                "streams de $name: " + extracted.joinToString { it.take(90) },
+                "streams de $name (VidHigh): " + packed.joinToString { it.url.take(90) },
             )
-            val links = extracted.map { url -> streamLink(name, url, playerUrl) }
-            // El CDN rota los dominios: se entregan solo las fuentes que
-            // contestan ahora mismo, para no ofrecer un enlace muerto.
-            return keepWorking(links)
+            return keepWorking(packed)
         }
 
-        // Si la pagina no publica las fuentes en el DOM, no hay nada que
-        // extraer directamente. Se devuelve vacio para que el llamador
-        // pueda probar el servidor como EMBED o pasar al siguiente.
+        // El resto (hglink, StreamWish...) publica las fuentes por JavaScript
+        // unos segundos despues: se sondea el DOM y las peticiones de red que
+        // intercepta el navegador hasta que aparezca la playlist.
+        val deadline = System.currentTimeMillis() + WAIT_SOURCES_MS
+        while (System.currentTimeMillis() < deadline) {
+            val intercepted = SoloLatinoWeb.interceptedStream
+            if (!intercepted.isNullOrBlank()) {
+                android.util.Log.d(
+                    SoloLatinoWeb.TAG,
+                    "stream interceptado de $name: ${intercepted.take(90)}",
+                )
+                return keepWorking(
+                    listOf(interceptedLink(name, intercepted, finalUrl)),
+                )
+            }
+
+            val nowUrl = SoloLatinoWeb.pageUrl().ifBlank { playerUrl }
+            if (nowUrl != finalUrl) {
+                finalUrl = nowUrl
+                val redirected = packedLinks(name, finalUrl, referer)
+                if (redirected.isNotEmpty()) {
+                    android.util.Log.d(
+                        SoloLatinoWeb.TAG,
+                        "streams de $name tras redireccion (VidHigh): " +
+                            redirected.joinToString { it.url.take(90) },
+                    )
+                    return keepWorking(redirected)
+                }
+            }
+
+            val extracted = extractSources(SoloLatinoWeb.currentDom(), finalUrl)
+            if (extracted.isNotEmpty()) {
+                android.util.Log.d(
+                    SoloLatinoWeb.TAG,
+                    "streams de $name: " + extracted.joinToString { it.take(90) },
+                )
+                val links = extracted.map { url -> streamLink(name, url, finalUrl) }
+                return keepWorking(links)
+            }
+            delay(400L)
+        }
+
         android.util.Log.w(
             SoloLatinoWeb.TAG,
             "El reproductor $playerUrl no publica fuentes en el DOM",
         )
         return emptyList()
+    }
+
+    /** true si la URL pertenece a un player SPA VidHigh. */
+    private fun isVidHigh(url: String): Boolean {
+        val host = runCatching { URI(url).host }.getOrNull()?.lowercase() ?: return false
+        return VIDHIGH_HOSTS.any { host == it || host.endsWith(".$it") }
+    }
+
+    /** Resuelve un player VidHigh mediante su API (via [PackedPlayer]). */
+    private suspend fun packedLinks(
+        name: String,
+        playerUrl: String,
+        referer: String?,
+    ): List<SoloLatinoLink> {
+        if (!isVidHigh(playerUrl)) return emptyList()
+        val sources = runCatching { PackedPlayer.resolve(playerUrl, referer) }
+            .onFailure {
+                android.util.Log.w(
+                    SoloLatinoWeb.TAG,
+                    "No se pudo resolver VidHigh $playerUrl: ${it.message}",
+                )
+            }
+            .getOrNull()
+            .orEmpty()
+        return sources.filter { it.isPlaylist }.map { source ->
+            SoloLatinoLink(
+                name = name,
+                url = source.url,
+                kind = SoloLatinoKind.HLS,
+                referer = source.referer,
+                headers = source.headers,
+            )
+        }
+    }
+
+    /** Enlace a partir de una peticion de playlist interceptada por el WebView. */
+    private fun interceptedLink(
+        name: String,
+        url: String,
+        playerUrl: String,
+    ): SoloLatinoLink {
+        val captured = SoloLatinoWeb.interceptedHeaders
+        val streamHeaders = buildMap {
+            put("Referer", captured["referer"] ?: playerUrl)
+            captured["origin"]?.let { put("Origin", it) }
+            captured["cookie"]?.let { put("Cookie", it) }
+            put("User-Agent", SoloLatinoWeb.browserUserAgent())
+        }
+        return SoloLatinoLink(
+            name = name,
+            url = url,
+            kind = SoloLatinoKind.HLS,
+            referer = playerUrl,
+            headers = streamHeaders,
+        )
     }
 
     /** Construye un enlace con las cabeceras que necesita el CDN. */
