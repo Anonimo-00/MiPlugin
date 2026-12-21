@@ -11,6 +11,7 @@ export const moduleProviders = new Map([
   ["HdfullProvider", []],
   ["LatanimeProvider", ["latanime"]],
   ["PelisPlusHDProvider", ["pelisplushd"]],
+  ["PlaylistsPlugin", []],
   ["SeriesLanProvider", ["serieslan"]],
   ["SoloLatinoProvider", ["sololatino"]],
   ["TimeFixPlugin", []],

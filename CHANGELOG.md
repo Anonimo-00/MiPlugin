@@ -1,0 +1,95 @@
+# Changelog
+
+Cambios relevantes por entrega. El formato sigue el de los commits
+(convencional en español); la versión de las extensiones la genera el
+workflow de publicación (no se edita a mano).
+
+---
+
+## 2026-12-21 — DLNA funcional y sincronizado, plugin de Listas, publicación incremental
+
+### Añadido
+
+- **`PlaylistsPlugin` (nuevo)**: listas de reproducción que mezclan
+  temporadas, películas, OVAs y especiales en un solo orden.
+  - Botón "Lista" en el reproductor de CloudStream (añadir lo que suena;
+    pulsación larga para gestionar).
+  - Cada lista se reproduce como una serie sintética: el "siguiente episodio"
+    recorre la lista entera.
+  - Resolución con prioridad: descarga local → re-resolución en el site
+    original (usando la instancia cargada del proveedor) → URL directa.
+  - Compatible con DLNA (los items se resuelven a enlaces normales del
+    reproductor).
+- **DLNA — control único sincronizado**: tras el cast, el móvil reproduce en
+  silencio ("gemelo mudo") y sus botones nativos (play/pausa, atrasar/
+  adelantar, progreso, siguiente episodio) controlan también la TV; las
+  acciones del control remoto de la TV se reflejan en el móvil
+  (`SyncController`, sondeo 1-2 s, anti-bucles por marca de origen).
+- **DLNA — indicador de conexión**: el botón DLNA existente muestra el estado
+  de la sesión (`TV▶`/`TV⏸`/`TV⏹`/`TV…`) y abre un dialog con volumen de la
+  TV, pausa/reanudación y **Desconectar** (para todo y el móvil continúa en
+  pausa desde la posición compartida). Solo visible con sesión activa.
+- **DLNA — volumen y silencio de la TV** (`RenderingControlClient`).
+- **DLNA — integración con "continuar viendo"/"reproducido"**
+  (`ResumeBridge`): al castear, la TV continúa desde la posición guardada en
+  CloudStream; durante la sesión, el progreso de la TV se escribe en el
+  almacén de CloudStream (posición cada ~10 s, marcado de visto al final).
+- **DLNA — lecturas de estado** `GetTransportInfo`/`GetPositionInfo` (sondeo
+  de la TV antes del Play y para la sincronización).
+- **Publicación incremental**: `tools/merge-manifest.mjs` (mezcla el
+  manifiesto nuevo con el publicado: los no recompilados conservan versión,
+  hash y bytes, con verificación de hash de lo arrastrado), modos
+  `--status`/filtro en `changed-modules.mjs`/`verify.mjs`, validación
+  selectiva local (`validar-local.ps1` y check del PR), `validate-build.mjs`
+  con versiones por historial y `build.yml` que ya no borra ni resube todos
+  los `.cs3`.
+- **Documentación**: `docs/DLNA.md`, `docs/PLAYLISTS.md`,
+  `docs/PUBLICACION.md` y este changelog; sección 14 del README.
+
+### Corregido
+
+- **DLNA — el cast ya no muere con "402 Invalid Args"**: la secuencia ahora
+  es reset (URI vacía) → Set sin metadatos en Samsung → sondeo hasta STOPPED
+  → Play, con recuperaciones (701/705/402) y último recurso
+  reset+recarga+Play. Verificado contra un Samsung Tizen real (AllShare
+  1.0): la TV llega a `PLAYING` y reproduce desde el servidor HTTP del
+  móvil. Causa raíz documentada en `docs/DLNA.md` §2 y §7: el AllShare
+  devuelve 500 al DIDL-Lite y deja el transporte en estado roto (entonces
+  todo responde 402 hasta un reset con URI vacía), y necesita validar la URL
+  (HEAD/GET) antes de aceptar el Play.
+- **DLNA — fin de episodio sin cortar la sesión**: si hay re-cast en curso
+  (cambio de capítulo), el STOP de la TV ya no cierra la sesión.
+- **DLNA — error de autorización explicativo**: 401/403 ahora dicen "acepta
+  en la tele el aviso de permiso de conexión".
+- **README.md — corrupción de codificación**: el archivo estaba doblemente
+  codificado (UTF-8 leído como CP1252) con caracteres ilegibles en todo el
+  texto; reparado con verificación de cero pérdidas (además se corrigió la
+  entrada obsoleta de `AnimeOnlineProvider`, que ya no existe, y el recuento
+  de extensiones).
+
+### Cambiado
+
+- **DLNA — endurecimiento del servidor HTTP**: con sesión activa solo atiende
+  a la IP del TV emparejado (+ localhost); `catalog.json` deja de listar para
+  terceros. Se reabre al desconectar.
+- **DLNA — el móvil ya no se pausa tras el cast**: sigue reproduciendo en
+  silencio (es el gemelo sincronizado); el sonido vuelve al desconectar o si
+  la TV se pierde.
+- **Publicación**: `publicar.ps1` valida por defecto solo lo cambiado
+  (`-Full` conserva el flujo completo); el check del PR y `build.yml`
+  compilan/verifican solo lo cambiado; las versiones son por plugin.
+- **README**: nota de que el proyecto fue **creado 100% por IA**; secciones
+  de publicación y compilación actualizadas al flujo incremental.
+
+### Diagnóstico que sustentó los cambios (2026-12-21)
+
+- Verificado por adb + red local: descubrimiento, servidor HTTP del móvil y
+  control SOAP funcionan; la TV Samsung llegaba a `PLAYING` reproduciendo una
+  descarga de ~1 GB desde el móvil con la secuencia corregida.
+- Probado el flujo de publicación incremental con datos reales: 1 recompilado
+  (v2), 12 arrastrados (v1, hashes verificados), 1 nuevo; `validate-build`
+  con versiones por historial en verde.
+- Tests JVM nuevos/actualizados: `AvTransportClientTest` (isSamsung por
+  fabricante/modelo/UA, parseo de tiempos UPnP, formato `h:mm:ss`),
+  `PlaylistResolverTest` (cadena de prioridad, coincidencia de títulos),
+  `PlaylistFileTest` (ida y vuelta JSON, campos desconocidos).

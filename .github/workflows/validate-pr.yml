@@ -71,16 +71,23 @@ jobs:
             exit 1
           fi
 
-      - name: Verificar la suite funcional completa
+      - name: Verificar la suite funcional de los proveedores cambiados
         working-directory: src
         run: |
           set -euo pipefail
+          providers="${{ steps.changes.outputs.providers }}"
+          if [ -z "$providers" ]; then
+            echo "Ningun proveedor de contenido cambio: la suite en vivo se omite."
+            echo "(Los cambios afectan a codigo de plugins/utilidades; las pruebas Gradle de arriba ya lo cubren.)"
+            exit 0
+          fi
+          echo "Proveedores a verificar: $providers"
           # La suite consulta CDNs reales: un fallo puntual de red no debe
           # bloquear la publicacion, pero un fallo real sigue bloqueando el
           # workflow tras varios intentos.
           verified=0
           for attempt in 1 2 3; do
-            if node tools/verify.mjs; then
+            if node tools/verify.mjs $providers; then
               verified=1
               break
             fi
@@ -91,25 +98,34 @@ jobs:
             fi
           done
           if [ "$verified" != "1" ]; then
-            echo "::error::La suite funcional completa no supero los tres intentos"
+            echo "::error::La suite funcional de los proveedores cambiados no supero los tres intentos"
             exit 1
           fi
 
-      - name: Compilar y generar el manifiesto
-        env:
-          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+      - name: Compilar los modulos cambiados
         working-directory: src
         run: |
           set -euo pipefail
+          modules="${{ steps.changes.outputs.modules }}"
+          if [ -z "$modules" ]; then
+            echo "Ningun modulo cambio: no hay nada que compilar."
+            exit 0
+          fi
           chmod +x ./gradlew
           set -o pipefail
-
-          # El plugin de CloudStream se resuelve como -SNAPSHOT desde jitpack y
-          # Maven Central puede devolver 429 de forma transitoria. Se usan
-          # cinco intentos con espera creciente y cache de dependencias.
+          tasks=""
+          for module in $modules; do
+            tasks="$tasks :${module}:make"
+          done
+          echo "Tareas: $tasks"
+          # Solo se compilan los modulos afectados y sin clean: es la parte
+          # lenta del flujo antiguo y no aporta senal extra cuando el resto
+          # ya compila en master. El plugin de CloudStream se resuelve como
+          # -SNAPSHOT desde jitpack y Maven Central puede devolver 429 de
+          # forma transitoria: se reintentan los fallos.
           built=0
           for attempt in 1 2 3 4 5; do
-            if ./gradlew clean make makePluginsJson 2>&1 | tee gradle-build.log; then
+            if ./gradlew $tasks 2>&1 | tee gradle-build.log; then
               built=1
               break
             fi
@@ -128,11 +144,22 @@ jobs:
             exit 1
           fi
 
-      - name: Preparar y validar los bytes publicables
+      - name: Validar los artefactos generados
         env:
-          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          # El valor no se publica (en el PR no se sube nada): solo sirve de
+          # version de etiqueta para el mezclador.
+          PLUGIN_VERSION: ${{ github.run_number }}
         working-directory: src
         run: |
           set -euo pipefail
-          node tools/prepare-build.mjs build/plugins.json validated-build
-          node tools/validate-build.mjs validated-build "$GITHUB_RUN_NUMBER"
+          # En el PR no se publica nada: solo se comprueba que los .cs3
+          # generados son coherentes (hash, tamano y url) y que el mezclador
+          # incremental produce un manifiesto valido. El manifiesto real se
+          # mezcla y valida en build.yml despues del merge, contra la rama
+          # builds ya publicada.
+          node tools/merge-manifest.mjs - \
+            "$GITHUB_WORKSPACE/src/no-builds" \
+            "$GITHUB_WORKSPACE/src" \
+            "$GITHUB_WORKSPACE/validated-build" \
+            "${{ steps.changes.outputs.modules }}"
+          node tools/validate-build.mjs "$GITHUB_WORKSPACE/validated-build"

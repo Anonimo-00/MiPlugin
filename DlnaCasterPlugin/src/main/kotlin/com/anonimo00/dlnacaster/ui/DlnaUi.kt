@@ -25,8 +25,11 @@ import com.anonimo00.dlnacaster.media.PlaybackSource
 import com.anonimo00.dlnacaster.net.NetworkUtils
 import com.anonimo00.dlnacaster.net.SubnetScanner
 import com.anonimo00.dlnacaster.player.PlayerBridge
+import com.anonimo00.dlnacaster.player.ResumeBridge
 import com.anonimo00.dlnacaster.soap.AvTransportClient
+import com.anonimo00.dlnacaster.soap.RenderingControlClient
 import com.anonimo00.dlnacaster.ssdp.SsdpDiscovery
+import com.anonimo00.dlnacaster.sync.SyncController
 import com.anonimo00.dlnacaster.upnp.UpnpDescriptor
 import com.anonimo00.dlnacaster.upnp.UpnpDevice
 import java.lang.ref.WeakReference
@@ -36,6 +39,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -90,6 +94,12 @@ class DlnaUi(private val applicationContext: Context) {
 
     /** Sesion de transmision activa (televisor + ultimo contenido enviado). */
     private var session: Session? = null
+
+    /** Controlador de sincronizacion celular<->TV (solo con sesion activa). */
+    private var sync: SyncController? = null
+
+    /** Ultimo estado del transporte de la TV informado por la sincronizacion. */
+    private var lastTvState: String = ""
 
     /** Que se quiere hacer cuando se elija un televisor. */
     private enum class Mode {
@@ -214,6 +224,7 @@ class DlnaUi(private val applicationContext: Context) {
                 return
             }
             placeButton(activity)
+            updateIndicator(activity)
             followEpisode(activity)
             handler.postDelayed(this, 1_500)
         }
@@ -224,6 +235,8 @@ class DlnaUi(private val applicationContext: Context) {
         stopPolling()
         watched = null
         session = null
+        sync?.stop()
+        sync = null
         server.stop()
         scope.cancel()
     }
@@ -253,6 +266,16 @@ class DlnaUi(private val applicationContext: Context) {
                     current.lastKey = source.key
                     current.lastName = source.name
                     current.lastUrl = result.url.orEmpty()
+                    // Capitulo nuevo: la sincronizacion reinicia sus marcas
+                    // por-episodio y el "continuar viendo" arranca de cero.
+                    startOrRefreshSession(
+                        activity = activity,
+                        device = current.device,
+                        key = source.key,
+                        name = source.name,
+                        url = result.url.orEmpty(),
+                        follow = current.follow,
+                    )
                     Toast.makeText(
                         activity,
                         "Enviado al televisor: ${source.name}",
@@ -399,8 +422,16 @@ class DlnaUi(private val applicationContext: Context) {
         }
         tag = BUTTON_TAG
         setOnClickListener {
-            mode = Mode.PLAY_CURRENT
-            showDevicePicker(activity)
+            // Con una sesion activa el boton es el indicador de conexion:
+            // abre el dialog de control (estado, volumen y desconectar).
+            // Sin sesion sigue siendo el boton para elegir televisor.
+            val current = currentActivity()
+            if (session != null && current != null) {
+                showControlDialog(current)
+            } else {
+                mode = Mode.PLAY_CURRENT
+                showDevicePicker(activity)
+            }
         }
         // Pulsacion larga: elegir uno de los videos descargados.
         setOnLongClickListener {
@@ -709,15 +740,14 @@ class DlnaUi(private val applicationContext: Context) {
             progress.dismiss()
             showSendResult(activity, result)
             if (result.ok) {
-                session = Session(
+                startOrRefreshSession(
+                    activity = activity,
                     device = device,
-                    lastKey = source.key,
-                    lastName = source.name,
-                    lastUrl = result.url.orEmpty(),
+                    key = source.key,
+                    name = source.name,
+                    url = result.url.orEmpty(),
                     follow = follow,
                 )
-                // Se pausa el movil para no oirlo a la vez que en la TV.
-                runCatching { PlayerBridge.pauseLocal(activity) }
             }
         }
     }
@@ -747,7 +777,10 @@ class DlnaUi(private val applicationContext: Context) {
                 message = if (ok) {
                     "Enviado a ${device.friendlyName}: ${source.name}\n" +
                         "Si en la tele aparece un aviso para permitir la conexion, " +
-                        "aceptalo."
+                        "aceptalo.\n" +
+                        "El celular queda en silencio y sincronizado: sus botones " +
+                        "(play/pausa/seek) controlan tambien la TV. El boton DLNA " +
+                        "muestra el estado y permite desconectar."
                 } else {
                     "El televisor no acepto la orden (${failReason(set, play)})"
                 },
@@ -810,7 +843,10 @@ class DlnaUi(private val applicationContext: Context) {
             message = if (ok) {
                 "Enviado a ${device.friendlyName}: ${source.name}\n" +
                     "Si en la tele aparece un aviso para permitir la conexion, " +
-                    "aceptalo."
+                    "aceptalo.\n" +
+                    "El celular queda en silencio y sincronizado: sus botones " +
+                    "(play/pausa/seek) controlan tambien la TV. El boton DLNA " +
+                    "muestra el estado y permite desconectar."
             } else {
                 "El televisor no acepto la orden (${failReason(set, play)})"
             },
@@ -862,6 +898,331 @@ class DlnaUi(private val applicationContext: Context) {
                 }
                 .setNegativeButton("Cancelar", null)
                 .show()
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Sesion sincronizada: indicador, mando y desconexion.
+    //
+    // Con la TV reproduciendo, el movil sigue el video en silencio (es el
+    // "gemelo"): sus botones NATIVOS de CloudStream (play/pausa, atras/
+    // adelante, progreso) se reflejan en la television, y lo que se hace con
+    // el control remoto de la TV se refleja en el movil. No se aniade
+    // ningun boton nuevo: el indicador es el mismo boton DLNA, que cambia de
+    // aspecto cuando hay sesion activa.
+    // ------------------------------------------------------------------
+
+    /** Avisos de la sincronizacion (siempre en el hilo principal). */
+    private val syncCallbacks = object : SyncController.Callbacks {
+        override fun onTvState(state: String) {
+            lastTvState = state
+        }
+
+        override fun onSessionEnded(): Boolean {
+            // Cambio de capitulo en curso: el STOP de la TV es el final del
+            // capitulo anterior y dentro de un momento se re-casteara el
+            // nuevo. La sesion NO se cierra (el re-cast la refrescara).
+            if (session?.pendingKey != null) {
+                Log.i(TAG, "Fin de capitulo con re-cast en curso; la sesion continua")
+                return false
+            }
+            Log.i(TAG, "La TV termino o detuvo la reproduccion")
+            finishSession(stopPhone = true, message = "La TV dejo de reproducir")
+            return true
+        }
+
+        override fun onSessionLost() {
+            Log.w(TAG, "La TV dejo de responder")
+            finishSession(stopPhone = false, message = "Se perdio la conexion con la TV")
+        }
+    }
+
+    /**
+     * Crea o refresca la sesion tras un envio correcto y deja todo listo para
+     * el control sincronizado:
+     *
+     *  - el servidor HTTP solo atiende a la IP de este televisor;
+     *  - el reproductor del movil sigue reproduciendo en silencio (sus
+     *    botones nativos controlan la TV y al desconectar el sonido vuelve);
+     *  - arranca (o se reinicia) la sincronizacion estado-a-estado;
+     *  - si CloudStream tenia guardada una posicion de este episodio, la TV
+     *    continua desde ahi.
+     */
+    private fun startOrRefreshSession(
+        activity: Activity,
+        device: UpnpDevice,
+        key: String,
+        name: String,
+        url: String,
+        follow: Boolean,
+    ) {
+        val previous = session
+        val deviceChanged = previous == null || previous.device.udn != device.udn
+        if (previous != null && !deviceChanged) {
+            previous.lastKey = key
+            previous.lastName = name
+            previous.lastUrl = url
+            previous.pendingKey = null
+        } else {
+            session = Session(
+                device = device,
+                lastKey = key,
+                lastName = name,
+                lastUrl = url,
+                follow = follow,
+            )
+        }
+
+        // Endurecimiento: solo el televisor emparejado puede descargar.
+        server.restrictTo(tvIp(device))
+
+        // El movil se queda reproduciendo pero en silencio.
+        runCatching { PlayerBridge.muteLocal(activity) }
+
+        val controller = sync
+        if (controller == null || deviceChanged) {
+            controller?.stop()
+            sync = SyncController(scope, device, { currentActivity() }, syncCallbacks)
+                .also { it.start() }
+        } else {
+            controller.resetEpisode()
+        }
+        // El cast que acabamos de hacer es un comando externo: durante su
+        // ventana la sincronizacion no rebota cambios del movil.
+        sync?.noteExternalCommand()
+
+        seekTvToSavedPosition(activity, device)
+    }
+
+    /**
+     * Cierra la sesion de transmision y libera el servidor.
+     *
+     * @param stopPhone true si el movil debe quedarse en pausa desde la
+     *        posicion compartida (el usuario pidó parar); false si solo se
+     *        recupera el sonido y sigue como estaba (la TV se cayo).
+     */
+    private fun finishSession(stopPhone: Boolean, message: String?) {
+        val current = session ?: return
+        session = null
+        lastTvState = ""
+        sync?.stop()
+        sync = null
+        server.restrictTo(null)
+        val activity = currentActivity()
+        if (activity == null) {
+            if (message != null) Log.i(TAG, message)
+            return
+        }
+        runCatching { PlayerBridge.unmuteLocal(activity) }
+        if (stopPhone) runCatching { PlayerBridge.pauseLocal(activity) }
+        if (message != null) {
+            Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /**
+     * Desconexion desde el dialog del indicador: para la TV, limpia su
+     * transporte (para el proximo cast) y deja el movil en pausa desde la
+     * posicion compartida, sin sonido hasta que el usuario le de a play.
+     */
+    private fun disconnectFromTv(activity: Activity) {
+        val current = session ?: return
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { AvTransportClient.stop(current.device) }
+                runCatching { AvTransportClient.resetTransport(current.device) }
+            }
+            finishSession(stopPhone = true, message = "Transmision detenida")
+        }
+    }
+
+    /** IP del televisor (para restringir el servidor HTTP a el). */
+    private fun tvIp(device: UpnpDevice): String? {
+        device.address?.takeIf { it.isNotBlank() }?.let { return it }
+        val host = device.location
+            .substringAfter("://", "")
+            .substringBefore('/')
+            .substringBefore(':')
+        return host.takeIf { it.isNotBlank() && it.contains('.') }
+    }
+
+    /**
+     * Si CloudStream tenia guardada una posicion de este episodio (visto a
+     * medias en el movil), la TV continua desde ahi en vez de desde cero.
+     */
+    private fun seekTvToSavedPosition(activity: Activity, device: UpnpDevice) {
+        scope.launch {
+            val refs = PlayerBridge.episodeRefs(activity) ?: return@launch
+            val saved = withContext(Dispatchers.IO) { ResumeBridge.readPosition(refs.id) }
+                ?: return@launch
+            if (saved < 60_000) return@launch
+            Log.d(TAG, "La TV continua desde la posicion guardada: ${saved} ms")
+            // Dar tiempo a que la TV empiece a cargar antes del Seek.
+            delay(2_500)
+            withContext(Dispatchers.IO) {
+                AvTransportClient.seek(device, AvTransportClient.formatUpnpTime(saved))
+            }
+        }
+    }
+
+    /**
+     * Pinta el boton DLNA como indicador de la sesion: sin sesion es el
+     * boton normal ("DLNA"); con sesion muestra el estado de la TV
+     * (reproduciendo / en pausa / detenido / conectando) y al pulsarlo abre
+     * el dialog de control.
+     */
+    private fun updateIndicator(activity: Activity) {
+        runCatching {
+            val root = activity.window?.decorView?.findViewById<ViewGroup>(android.R.id.content)
+                ?: return
+            val button = root.findViewWithTag<Button>(BUTTON_TAG) ?: return
+            if (session == null) {
+                if (button.text.toString() != "DLNA") {
+                    button.text = "DLNA"
+                    button.setTextColor(0xFFFFFFFF.toInt())
+                }
+                // Red de seguridad: si el movil se quedo muteado de una
+                // sesion que ya cerro (p.ej. la TV se cayo con la pantalla
+                // apagada), recuperar el sonido al volver al reproductor.
+                if (PlayerBridge.isMutedLocal(activity) == true) {
+                    PlayerBridge.unmuteLocal(activity)
+                }
+                return
+            }
+            val (text, color) = when (lastTvState) {
+                "PLAYING", "TRANSITIONING" -> "TV▶" to 0xFF66BB6A.toInt()
+                "PAUSED_PLAYBACK" -> "TV⏸" to 0xFFFFCA28.toInt()
+                "STOPPED", "NO_MEDIA_PRESENT" -> "TV⏹" to 0xFFEF9A9A.toInt()
+                else -> "TV…" to 0xFFB0BEC5.toInt()
+            }
+            if (button.text.toString() != text || button.currentTextColor != color) {
+                button.text = text
+                button.setTextColor(color)
+            }
+        }
+    }
+
+    /**
+     * Dialog de control de la sesion activa: estado de la TV, volumen del
+     * televisor y desconexion.
+     *
+     * Los controles de reproduccion (play/pausa/seek) NO viven aqui a
+     * proposito: son los botones nativos del reproductor de CloudStream, que
+     * la sincronizacion refleja en la TV (pedido explicito del usuario).
+     */
+    private fun showControlDialog(activity: Activity) {
+        val current = session ?: return
+        val device = current.device
+        val pad = dp(activity, 8)
+        val content = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad * 3, pad, pad * 3, pad)
+        }
+        content.addView(
+            TextView(activity).apply {
+                text = buildString {
+                    append("Transmitiendo a ${device.friendlyName}\n")
+                    append("Estado: ")
+                    append(
+                        when (lastTvState) {
+                            "PLAYING", "TRANSITIONING" -> "reproduciendo"
+                            "PAUSED_PLAYBACK" -> "en pausa"
+                            "STOPPED", "NO_MEDIA_PRESENT" -> "detenido"
+                            else -> "conectando..."
+                        },
+                    )
+                    append("\n\nEl audio lo pone la TV; el movil va en silencio.")
+                    append("\nPlay, pausa y atras/adelante de los botones del")
+                    append("\nreproductor controlan tambien la television.")
+                }
+            },
+        )
+        content.addView(
+            dialogRow(
+                activity,
+                dialogButton(activity, "Vol -") { changeTvVolume(activity, device, -5) },
+                dialogButton(activity, "Vol +") { changeTvVolume(activity, device, 5) },
+                dialogButton(activity, "Mudo") { toggleTvMute(activity, device) },
+            ),
+        )
+        content.addView(
+            dialogRow(
+                activity,
+                dialogButton(
+                    activity,
+                    if (lastTvState == "PAUSED_PLAYBACK") "Reanudar TV" else "Pausar TV",
+                ) { toggleTvPlayPause(activity, device) },
+                dialogButton(activity, "Desconectar") { disconnectFromTv(activity) },
+            ),
+        )
+        AlertDialog.Builder(activity)
+            .setTitle("Sesion DLNA")
+            .setView(content)
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
+    private fun dialogButton(context: Context, text: String, action: () -> Unit): Button =
+        Button(context).apply {
+            this.text = text
+            textSize = 12f
+            isAllCaps = false
+            setOnClickListener { action() }
+        }
+
+    private fun dialogRow(context: Context, vararg buttons: Button): LinearLayout =
+        LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            for (button in buttons) addView(button)
+        }
+
+    private fun changeTvVolume(activity: Activity, device: UpnpDevice, delta: Int) {
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                RenderingControlClient.changeVolume(device, delta)
+            }
+            Toast.makeText(
+                activity,
+                if (result != null) "Volumen de la TV: $result"
+                else "La TV no acepto el cambio de volumen",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
+    private fun toggleTvMute(activity: Activity, device: UpnpDevice) {
+        scope.launch {
+            val mute = withContext(Dispatchers.IO) { RenderingControlClient.getMute(device) }
+            val target = !(mute ?: false)
+            val ok = withContext(Dispatchers.IO) {
+                RenderingControlClient.setMute(device, target)
+            }
+            Toast.makeText(
+                activity,
+                if (ok) (if (target) "TV silenciada" else "TV sin silenciar")
+                else "La TV no acepto la orden",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
+    private fun toggleTvPlayPause(activity: Activity, device: UpnpDevice) {
+        scope.launch {
+            sync?.noteExternalCommand()
+            val result = withContext(Dispatchers.IO) {
+                if (lastTvState == "PAUSED_PLAYBACK") {
+                    AvTransportClient.play(device)
+                } else {
+                    AvTransportClient.pause(device)
+                }
+            }
+            if (!result.ok) {
+                Toast.makeText(
+                    activity,
+                    "La TV no acepto la orden (${result.explain()})",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
         }
     }
 }

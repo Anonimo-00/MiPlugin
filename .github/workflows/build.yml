@@ -94,16 +94,23 @@ jobs:
             exit 1
           fi
 
-      - name: Verificar la suite funcional completa
+      - name: Verificar la suite funcional de los proveedores cambiados
         working-directory: src
         run: |
           set -euo pipefail
+          providers="${{ steps.changes.outputs.providers }}"
+          if [ -z "$providers" ]; then
+            echo "Ningun proveedor de contenido cambio: la suite en vivo se omite."
+            echo "(Los cambios afectan a codigo de plugins/utilidades; las pruebas Gradle de arriba ya lo cubren.)"
+            exit 0
+          fi
+          echo "Proveedores a verificar: $providers"
           # La suite consulta CDNs reales: un fallo puntual de red no debe
           # bloquear la publicacion, pero un fallo real sigue bloqueando el
           # workflow tras varios intentos.
           verified=0
           for attempt in 1 2 3; do
-            if node tools/verify.mjs; then
+            if node tools/verify.mjs $providers; then
               verified=1
               break
             fi
@@ -114,25 +121,37 @@ jobs:
             fi
           done
           if [ "$verified" != "1" ]; then
-            echo "::error::La suite funcional completa no supero los tres intentos"
+            echo "::error::La suite funcional de los proveedores cambiados no supero los tres intentos"
             exit 1
           fi
 
-      - name: Compilar y generar el manifiesto
+      - name: Compilar los modulos cambiados
         env:
           PLUGIN_VERSION: ${{ steps.version.outputs.version }}
         working-directory: src
         run: |
           set -euo pipefail
+          modules="${{ steps.changes.outputs.modules }}"
+          if [ -z "$modules" ]; then
+            echo "Ningun modulo cambio: no hay nada que compilar."
+            exit 0
+          fi
           chmod +x ./gradlew
           set -o pipefail
-
-          # El plugin de CloudStream se resuelve como -SNAPSHOT desde jitpack y
-          # Maven Central puede devolver 429 de forma transitoria. Se usan
-          # cinco intentos con espera creciente y cache de dependencias.
+          tasks=""
+          for module in $modules; do
+            tasks="$tasks :${module}:make"
+          done
+          echo "Tareas: $tasks"
+          # Solo se compilan los modulos afectados y sin clean: el resto se
+          # conserva con su version y sus bytes ya publicados (los arrastra
+          # el mezclador de manifiesto desde la rama builds).
+          # El plugin de CloudStream se resuelve como -SNAPSHOT desde jitpack
+          # y Maven Central puede devolver 429 de forma transitoria: se
+          # reintentan los fallos con espera creciente.
           built=0
           for attempt in 1 2 3 4 5; do
-            if ./gradlew clean make makePluginsJson 2>&1 | tee gradle-build.log; then
+            if ./gradlew $tasks 2>&1 | tee gradle-build.log; then
               built=1
               break
             fi
@@ -151,19 +170,40 @@ jobs:
             exit 1
           fi
 
-      - name: Preparar y validar los bytes publicables
+      - name: Mezclar el manifiesto de forma incremental
         env:
           PLUGIN_VERSION: ${{ steps.version.outputs.version }}
-          # prepare-build.mjs busca los .cs3 y repo.json en el directorio de
-          # trabajo, asi que se ejecuta desde src; la salida se deja en la
-          # raiz del workspace, que es donde la buscan la subida de
-          # artefactos y el job que publica.
-          OUTPUT_DIR: ${{ github.workspace }}/validated-build
-        working-directory: src
         run: |
           set -euo pipefail
-          node tools/prepare-build.mjs build/plugins.json "$OUTPUT_DIR"
-          node tools/validate-build.mjs "$OUTPUT_DIR" "$PLUGIN_VERSION"
+          # El manifiesto nuevo solo lleva la version nueva a los modulos
+          # recompilados; los demas conservan la suya (y sus .cs3 ya
+          # publicados se arrastran validando su hash). La salida queda en
+          # la raiz del workspace, que es donde la buscan la subida de
+          # artefactos y el job que publica.
+          previous="$GITHUB_WORKSPACE/builds/plugins.json"
+          if [ ! -f "$previous" ]; then previous="-"; fi
+          node "$GITHUB_WORKSPACE/src/tools/merge-manifest.mjs" \
+            "$previous" \
+            "$GITHUB_WORKSPACE/builds" \
+            "$GITHUB_WORKSPACE/src" \
+            "$GITHUB_WORKSPACE/validated-build" \
+            "${{ steps.changes.outputs.modules }}"
+
+      - name: Validar el conjunto publicable
+        env:
+          PLUGIN_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Con el manifiesto previo se valida cada version contra su
+          # historial: los recompilados llevan la nueva y los arrastrados
+          # conservan la anterior. Hashes, tamanos y URLs se validan para
+          # todos contra los bytes reales.
+          previous="$GITHUB_WORKSPACE/builds/plugins.json"
+          if [ ! -f "$previous" ]; then previous=""; fi
+          node "$GITHUB_WORKSPACE/src/tools/validate-build.mjs" \
+            "$GITHUB_WORKSPACE/validated-build" \
+            "$PLUGIN_VERSION" \
+            "$previous"
 
       - name: Guardar los artefactos ya validados
         uses: actions/upload-artifact@v4
@@ -206,7 +246,9 @@ jobs:
       - name: Copiar los .cs3 validados
         run: |
           set -euo pipefail
-          rm -f "$GITHUB_WORKSPACE"/builds/*.cs3
+          # Se sobreescriben solo los .cs3 de los modulos recompilados: los
+          # arrastrados ya estan en la rama builds con sus bytes validados
+          # (copiarlos otra vez no cambia nada para git).
           cp "$GITHUB_WORKSPACE"/validated-build/*.cs3 "$GITHUB_WORKSPACE/builds/"
 
       - name: Publicar la rama builds
@@ -215,6 +257,14 @@ jobs:
           set -euo pipefail
           git config --local user.email "actions@github.com"
           git config --local user.name "GitHub Actions"
+
+          # El manifiesto previo se conserva para validar las versiones
+          # incrementales: los modulos no recompilados mantienen la suya.
+          if [ -f plugins.json ]; then
+            cp plugins.json "$GITHUB_WORKSPACE/previous-plugins.json"
+          else
+            rm -f "$GITHUB_WORKSPACE/previous-plugins.json"
+          fi
 
           # Primer commit: solo los bytes .cs3. Su SHA permite crear URLs
           # inmutables, de modo que un manifiesto cacheado nunca pueda apuntar
@@ -235,8 +285,10 @@ jobs:
             "$artifact_commit"
           cp "$GITHUB_WORKSPACE"/validated-build/plugins.json plugins.json
           cp "$GITHUB_WORKSPACE"/validated-build/repo.json repo.json
+          previous="$GITHUB_WORKSPACE/previous-plugins.json"
+          if [ ! -f "$previous" ]; then previous=""; fi
           node "$GITHUB_WORKSPACE/src/tools/validate-build.mjs" \
-            "$GITHUB_WORKSPACE/builds" "$VERSION"
+            "$GITHUB_WORKSPACE/builds" "$VERSION" "$previous"
           git add plugins.json repo.json
           if ! git diff --cached --quiet; then
             count=$(node -p "require('$GITHUB_WORKSPACE/builds/plugins.json').length")

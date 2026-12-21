@@ -1,7 +1,13 @@
 // Valida que plugins.json describa exactamente los .cs3 de un directorio.
 //
 // Uso:
-//   node tools/validate-build.mjs validated-build [version_esperada]
+//   node tools/validate-build.mjs validated-build [version_esperada] [manifiesto_previo]
+//
+// Con `manifiesto_previo` (el plugins.json ya publicado) la comprobacion de
+// version es incremental: cada plugin debe tener la version nueva O la que
+// ya tenia publicada (los no recompilados se conservan con su version
+// antigua a proposito). Sin el, se exige la version unica a todos (modo
+// historico, publicacion completa).
 
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -9,11 +15,27 @@ import path from "node:path";
 
 const buildDir = path.resolve(process.cwd(), process.argv[2] || "validated-build");
 const expectedVersion = process.argv[3] ? Number(process.argv[3]) : null;
+const previousManifestArg = process.argv[4] || "";
 const repository = process.env.GITHUB_REPOSITORY || "Anonimo-00/MiPlugin";
 const manifestPath = path.join(buildDir, "plugins.json");
 const list = JSON.parse(
   fs.readFileSync(manifestPath, "utf8").replace(/^\uFEFF/, ""),
 );
+
+// Versiones ya publicadas, para el modo incremental.
+const previousVersions = new Map();
+if (previousManifestArg && previousManifestArg !== "-" && fs.existsSync(previousManifestArg)) {
+  try {
+    const previous = JSON.parse(
+      fs.readFileSync(previousManifestArg, "utf8").replace(/^\uFEFF/, ""),
+    );
+    for (const item of previous) {
+      previousVersions.set(item.internalName, Number(item.version) || 0);
+    }
+  } catch (error) {
+    console.error(`aviso: no se pudo leer el manifiesto previo: ${error.message}`);
+  }
+}
 
 if (!Array.isArray(list) || list.length === 0) {
   throw new Error("plugins.json esta vacio");
@@ -104,15 +126,26 @@ for (const item of list) {
   if (!cacheBusted && !immutable) {
     throw new Error(`La URL no identifica de forma segura los bytes: ${name}`);
   }
-  if (expectedVersion !== null && Number(item.version) !== expectedVersion) {
-    throw new Error(
-      `Version invalida: ${name} (${item.version} != ${expectedVersion})`,
-    );
+  if (expectedVersion !== null) {
+    const itemVersion = Number(item.version);
+    const previousVersion = previousVersions.get(item.internalName);
+    const isNew = itemVersion === expectedVersion;
+    const isCarriedOver =
+      previousVersion !== undefined && itemVersion === previousVersion;
+    if (!isNew && !isCarriedOver) {
+      throw new Error(
+        `Version invalida: ${name} (${item.version} no es la nueva ${expectedVersion}` +
+          (previousVersion !== undefined
+            ? ` ni la anterior ${previousVersion}`
+            : "") +
+          ")",
+      );
+    }
   }
 }
 
 console.log(
   `OK: ${list.length} plugins y repo.json; hashes, tamanos, URLs${
-    expectedVersion === null ? "" : ` y version ${expectedVersion}`
+    expectedVersion === null ? "" : ` y versiones (nueva ${expectedVersion})`
   } coinciden`,
 );

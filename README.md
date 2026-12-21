@@ -1,76 +1,76 @@
 ﻿# Proveedor Latinos
 
 Extensiones de [CloudStream](https://github.com/recloudstream/cloudstream) para
-catÃ¡logos de streaming en espaÃ±ol latino.
+catálogos de streaming en español latino.
 
-> **Este README es el estado del proyecto.** Describe quÃ© hay, cÃ³mo estÃ¡
-> construido, quÃ© estÃ¡ verificado, quÃ© estÃ¡ pendiente y con quÃ© reglas se
-> publica. EstÃ¡ pensado para que otra persona (o otra IA) pueda continuar el
+> **Este README es el estado del proyecto.** Describe qué hay, cómo está
+> construido, qué está verificado, qué está pendiente y con qué reglas se
+> publica. Está pensado para que otra persona (o otra IA) pueda continuar el
 > trabajo sin tener que reconstruir el contexto.
 >
-> **Ãšltima actualizaciÃ³n: 14 de diciembre de 2026.**
+> **Última actualización: 21 de diciembre de 2026.**
 
 ---
 
-## 1. Resumen rÃ¡pido
+## 1. Resumen rápido
 
 | Dato | Valor |
 |---|---|
-| Extensiones | **14** (12 proveedores de contenido + 2 utilidades) |
-| VersiÃ³n publicada | la rama `builds` va por la **68** (esta entrega) |
-| Suite funcional en vivo | **93/93 comprobaciones correctas** en la Ãºltima ejecuciÃ³n (el total oscila entre 91 y 101 segÃºn cuÃ¡ntos mirrors responden) + 2 omitidas (Cloudflare) |
-| Puertos de la suite | `animeonline`, `cinecalidad`, `flixcorn`, `flixlatam`, `gnula`, `gnulaone`, `latanime`, `pelisplushd`, `serieslan`, `sololatino`, `verpeliculasultra` (11 de 14) |
-| Flujo de publicaciÃ³n | gate local â†’ PR â†’ check `validate` obligatorio â†’ protecciÃ³n de rama â†’ merge â†’ rama `builds` |
+| Extensiones | **14** (11 proveedores de contenido + 3 utilidades: DLNA, TimeFix y Listas) |
+| Versión publicada | la rama `builds` va por la **68** |
+| Suite funcional en vivo | **93/93 comprobaciones correctas** en la última ejecución (el total oscila entre 91 y 101 según cuántos mirrors responden) + 2 omitidas (Cloudflare) |
+| Puertos de la suite | `cinecalidad`, `flixcorn`, `flixlatam`, `gnula`, `gnulaone`, `latanime`, `pelisplushd`, `serieslan`, `sololatino`, `verpeliculasultra` (10 de 14; los de utilidad no tienen sitio que verificar) |
+| Flujo de publicación | gate local → PR → check `validate` obligatorio → protección de rama → merge → rama `builds` |
 | Manifiesto | `https://raw.githubusercontent.com/Anonimo-00/MiPlugin/builds/plugins.json` |
 | Repositorio para la app | `https://raw.githubusercontent.com/Anonimo-00/MiPlugin/builds/repo.json` |
 
 Las 14 extensiones:
 
-| ExtensiÃ³n | Sitio | Contenido | Tipo |
+| Extensión | Sitio | Contenido | Tipo |
 |---|---|---|---|
-| `SoloLatinoProvider` | [sololatino.net](https://sololatino.net) | PelÃ­culas, series, animes y doramas | es |
-| `FlixLatamProvider` | [flixlatam.com](https://flixlatam.com) | PelÃ­culas, series y animes | es |
-| `PelisPlusHDProvider` | [pelisplushd1.ws](https://pelisplushd1.ws) | PelÃ­culas, series y animes | es |
-| `GnulaProvider` | [gnula.la](https://gnula.la) | PelÃ­culas, series y animes | es |
-| `VerGnulaProvider` | [ver.gnula.one](https://ver.gnula.one) | PelÃ­culas | es |
-| `CinecalidadProvider` | [cinecalidad.org](https://cinecalidad.org) | PelÃ­culas, series y animes | es |
-| `VerPeliculasUltraProvider` | [verpeliculasultra.com](https://verpeliculasultra.com) | PelÃ­culas | es |
+| `SoloLatinoProvider` | [sololatino.net](https://sololatino.net) | Películas, series, animes y doramas | es |
+| `FlixLatamProvider` | [flixlatam.com](https://flixlatam.com) | Películas, series y animes | es |
+| `PelisPlusHDProvider` | [pelisplushd1.ws](https://pelisplushd1.ws) | Películas, series y animes | es |
+| `GnulaProvider` | [gnula.la](https://gnula.la) | Películas, series y animes | es |
+| `VerGnulaProvider` | [ver.gnula.one](https://ver.gnula.one) | Películas | es |
+| `CinecalidadProvider` | [cinecalidad.org](https://cinecalidad.org) | Películas, series y animes | es |
+| `VerPeliculasUltraProvider` | [verpeliculasultra.com](https://verpeliculasultra.com) | Películas | es |
 | `FlixCornProvider` | [flixcorn.net](https://www.flixcorn.net) | Series y animes | es |
-| `AnimeOnlineProvider` | [www.veranime.ninja](https://www.veranime.ninja) + [9anime.qpon](https://9anime.qpon) | Animes | es |
 | `LatanimeProvider` | [latanime.org](https://latanime.org) | Animes | es |
 | `SeriesLanProvider` | [serieslan.live](https://serieslan.live) | Series y animes | es |
-| `HdfullProvider` | [hdfull.org](https://hdfull.org) | PelÃ­culas y series (**necesita cuenta**) | es |
-| `DlnaCasterPlugin` | â€” | Emisor DLNA para el TV | es |
-| `TimeFixPlugin` | â€” | CorrecciÃ³n de tiempos de reproducciÃ³n | es |
+| `HdfullProvider` | [hdfull.org](https://hdfull.org) | Películas y series (**necesita cuenta**) | es |
+| `DlnaCasterPlugin` | — | Emisor DLNA: manda a la TV lo que se reproduce, con sincronización celular↔TV, indicador de conexión y "continuar viendo" integrado | es |
+| `TimeFixPlugin` | — | Corrección de tiempos de reproducción | es |
+| `PlaylistsPlugin` | — | Listas de reproducción: mezcla temporadas, películas, OVAs y especiales en un solo orden; prefiere lo descargado y es compatible con DLNA | es |
 
-> **Nota:** este repositorio se ha desarrollado **con ayuda de IA** (asistente
-> de programaciÃ³n). El cÃ³digo se verifica contra los sitios reales con
-> `tools/verify.mjs`, pero los reproductores cambian con frecuencia: algÃºn
-> proveedor puede dejar de funcionar sin aviso. Si notas uno roto, corrÃ­gelo y
-> publica con `publicar.ps1`; la versiÃ³n se genera sola, no se edita a mano.
+> **Nota: este proyecto fue creado 100% por IA** (asistente de programación),
+> sin código escrito a mano. El código se verifica contra los sitios reales
+> con `tools/verify.mjs`, pero los reproductores cambian con frecuencia: algún
+> proveedor puede dejar de funcionar sin aviso. Si notas uno roto, corrígelo y
+> publica con `publicar.ps1`; la versión se genera sola, no se edita a mano.
 
 ---
 
 ## 2. Estado actual por proveedor
 
-Estado **a 15/12/2026**, con la Ãºltima ejecuciÃ³n de `node tools/verify.mjs`
+Estado **a 15/12/2026**, con la última ejecución de `node tools/verify.mjs`
 (110/110 correctas, 12 omitidas por Cloudflare o por red bloqueada).
 
-| Proveedor | CatÃ¡logo | BÃºsqueda | Ficha | ReproducciÃ³n verificada | CÃ³mo llega el vÃ­deo |
+| Proveedor | Catálogo | Búsqueda | Ficha | Reproducción verificada | Cómo llega el vídeo |
 |---|---|---|---|---|---|
-| SoloLatino | â›” omitido (Cloudflare) | â›” omitido | â›” omitido | âœ… **HLS 1280Ã—720** | `player.pelisserieshoy.com` + `embed69.org` (LAT/SUB) |
-| FlixLatam | âœ… | âœ… 23/24 relevantes | âœ… | âœ… **HLS 1920Ã—1080** | `embed69.org/f/<id>` â†’ `dataLink` **o** lista `<li data-url>` â†’ vidhide/voe/streamwish/dood |
-| PelisPlusHD | âœ… | âœ… 30/40 relevantes | âœ… | âœ… **HLS** | `li[data-url]` â†’ `nupload.my` (3 servidores, fallback) |
-| Gnula | âœ… 5819 entradas | âœ… 24/24 | âœ… | âœ… **HLS 640Ã—266** | `/wp-api/v1/player` â†’ vimeos |
-| Cinecalidad | âœ… 8432 entradas | âœ… 24/24 | âœ… | âœ… **HLS 640Ã—266** | `/wp-api/v1/player` â†’ voe + vimeos |
-| AnimeOnline | âœ… 58 + 25 | âœ… | âœ… 25 + 9 epis. | âœ… **HLS 852Ã—480** y **1920Ã—1080** | DooPlay â†’ `darkanimes.com` â†’ 16 hosters; film â†’ megaplay |
-| Gnula (.one) | âœ… 42 | âœ… 8/8 | âœ… 5 servidores | âœ… **HLS 1920Ã—1040** | vidara (`/api/stream`), streamwish, vidhide |
-| VerPeliculasUltra | âœ… 24 | âœ… 13/20 | âœ… 24 | âœ… **HLS 1328Ã—720** | hgcloud.to â†’ audinifer.com; ok.ru (CDN no accesible desde la red de pruebas) |
-| FlixCorn | âœ… 24 | âœ… 37/38 | âœ… 5 servidores | âœ… **HLS 1920Ã—1080** | `/external/<id>` â†’ vidara / voe / bysejikuar / rapidgator |
-| Latanime | âœ… 30 | âœ… 28/30 | âœ… 7 servidores | âœ… **MP4 directo** | hexload, mixdrop, mp4upload (base64 `data-player`) |
-| SeriesLan | âœ… 197 series | âœ… | âœ… 15 Epis. | âœ… **HLS 852Ã—480** | `/api/rest/v1/episodes` â†’ `player.serieslan.live` â†’ vimeos con JWT |
-| HDFull | âš ï¸ requiere cuenta | âš ï¸ | âš ï¸ | âš ï¸ no verificable sin credenciales | login â†’ cookie `PHPSESSID` â†’ tabla de servidores |
-| DlnaCaster / TimeFix | â€” | â€” | â€” | â€” | utilidades, sin contenido remoto |
+| SoloLatino | ⛔ omitido (Cloudflare) | ⛔ omitido | ⛔ omitido | ✅ **HLS 1280×720** | `player.pelisserieshoy.com` + `embed69.org` (LAT/SUB) |
+| FlixLatam | ✅ | ✅ 23/24 relevantes | ✅ | ✅ **HLS 1920×1080** | `embed69.org/f/<id>` → `dataLink` **o** lista `<li data-url>` → vidhide/voe/streamwish/dood |
+| PelisPlusHD | ✅ | ✅ 30/40 relevantes | ✅ | ✅ **HLS** | `li[data-url]` → `nupload.my` (3 servidores, fallback) |
+| Gnula | ✅ 5819 entradas | ✅ 24/24 | ✅ | ✅ **HLS 640×266** | `/wp-api/v1/player` → vimeos |
+| Cinecalidad | ✅ 8432 entradas | ✅ 24/24 | ✅ | ✅ **HLS 640×266** | `/wp-api/v1/player` → voe + vimeos |
+| AnimeOnline | ✅ 58 + 25 | ✅ | ✅ 25 + 9 epis. | ✅ **HLS 852×480** y **1920×1080** | DooPlay → `darkanimes.com` → 16 hosters; film → megaplay |
+| Gnula (.one) | ✅ 42 | ✅ 8/8 | ✅ 5 servidores | ✅ **HLS 1920×1040** | vidara (`/api/stream`), streamwish, vidhide |
+| VerPeliculasUltra | ✅ 24 | ✅ 13/20 | ✅ 24 | ✅ **HLS 1328×720** | hgcloud.to → audinifer.com; ok.ru (CDN no accesible desde la red de pruebas) |
+| FlixCorn | ✅ 24 | ✅ 37/38 | ✅ 5 servidores | ✅ **HLS 1920×1080** | `/external/<id>` → vidara / voe / bysejikuar / rapidgator |
+| Latanime | ✅ 30 | ✅ 28/30 | ✅ 7 servidores | ✅ **MP4 directo** | hexload, mixdrop, mp4upload (base64 `data-player`) |
+| SeriesLan | ✅ 197 series | ✅ | ✅ 15 Epis. | ✅ **HLS 852×480** | `/api/rest/v1/episodes` → `player.serieslan.live` → vimeos con JWT |
+| HDFull | ⚠️ requiere cuenta | ⚠️ | ⚠️ | ⚠️ no verificable sin credenciales | login → cookie `PHPSESSID` → tabla de servidores |
+| DlnaCaster / TimeFix | — | — | — | — | utilidades, sin contenido remoto |
 
 ### SoloLatino: el WebView, las Client Hints y `X-Requested-With`
 
@@ -118,117 +118,117 @@ cuando no le gusta el cliente responde 403 con una página propia
   `WebSettingsCompat.setUserAgentMetadata()` no está disponible porque
   CloudStream no incluye `androidx.webkit`, y no hace falta para este sitio.
 
-### Lo que estÃ¡ verificado y lo que no
+### Lo que está verificado y lo que no
 
-**Verificado contra los sitios reales** (HTTP en vivo, sin cachÃ©):
+**Verificado contra los sitios reales** (HTTP en vivo, sin caché):
 
-- CatÃ¡logo, bÃºsqueda con **relevancia** y paginaciÃ³n.
-- Lectura de la ficha: tÃ­tulo, aÃ±o, pÃ³ster, sinopsis, temporadas y episodios.
-- Que el enlace resuelto devuelve **vÃ­deo reproducible**, no solo una URL con
+- Catálogo, búsqueda con **relevancia** y paginación.
+- Lectura de la ficha: título, año, póster, sinopsis, temporadas y episodios.
+- Que el enlace resuelto devuelve **vídeo reproducible**, no solo una URL con
   forma correcta: el master HLS tiene que traer variantes, la variante tiene
-  que traer segmentos y el primer segmento tiene que entregar bytes de vÃ­deo.
-- Que hay **fallback entre servidores**: si un CDN estÃ¡ caÃ­do, el tÃ­tulo sigue
-  siendo bueno porque otro servidor entrega el vÃ­deo.
+  que traer segmentos y el primer segmento tiene que entregar bytes de vídeo.
+- Que hay **fallback entre servidores**: si un CDN está caído, el título sigue
+  siendo bueno porque otro servidor entrega el vídeo.
 
-**No verificado (y por quÃ©):**
+**No verificado (y por qué):**
 
 | Elemento | Motivo |
 |---|---|
-| CatÃ¡logo/bÃºsqueda/ficha de **SoloLatino** desde Node | Cloudflare bloquea al cliente HTTP (`403`). El proveedor usa un **WebView real** dentro de la app, que sÃ­ pasa. El reproductor EMBED69 y el HLS sÃ­ se verifican. |
-| **HDFull** de punta a punta | El sitio es privado: hace falta usuario y contraseÃ±a. |
+| Catálogo/búsqueda/ficha de **SoloLatino** desde Node | Cloudflare bloquea al cliente HTTP (`403`). El proveedor usa un **WebView real** dentro de la app, que sí pasa. El reproductor EMBED69 y el HLS sí se verifican. |
+| **HDFull** de punta a punta | El sitio es privado: hace falta usuario y contraseña. |
 | **ok.ru** | Su CDN (`ok6-1.vkuser.net`, URLs firmadas) no contesta desde la red de pruebas. Se registra como *info*, no como fallo, porque el servidor no es del proveedor. |
 | Algunos mirrors de **embed69** (`*.acek-cdn.com`) | Ocasionalmente inalcanzables. El verificador pasa al siguiente mirror. |
-| ReproducciÃ³n **dentro de la app** de los proveedores que no son FlixLatam | La v68 **sÃ­** se ha verificado con ADB en un dispositivo real (moto g52): FlixLatam abre una pelÃ­cula y la reproduce. El resto de proveedores sigue sin comprobarse en el mÃ³vil. |
+| Reproducción **dentro de la app** de los proveedores que no son FlixLatam | La v68 **sí** se ha verificado con ADB en un dispositivo real (moto g52): FlixLatam abre una película y la reproduce. El resto de proveedores sigue sin comprobarse en el móvil. |
 
 ---
 
-## 3. CÃ³mo estÃ¡ construido
+## 3. Cómo está construido
 
 ```
 .
-â”œâ”€â”€ build.gradle.kts              # ConfiguraciÃ³n raÃ­z + mapa de verificadores
-â”œâ”€â”€ settings.gradle.kts           # Incluye automÃ¡ticamente cada mÃ³dulo
-â”œâ”€â”€ repo.json                     # Manifiesto del repositorio (URL para la app)
-â”œâ”€â”€ publicar.ps1                  # Gate local â†’ commit â†’ push â†’ PR â†’ checks â†’ merge
-â”œâ”€â”€ tools/
-â”‚   â”œâ”€â”€ verify.mjs                # Suite funcional en vivo (11 proveedores)
-â”‚   â”œâ”€â”€ changed-modules.mjs       # Selecciona mÃ³dulos/proveedores modificados
-â”‚   â”œâ”€â”€ prepare-build.mjs         # Prepara .cs3 + manifiesto con hashes reales
-â”‚   â”œâ”€â”€ pin-build.mjs             # Fija las URLs a un commit inmutable
-â”‚   â”œâ”€â”€ validate-build.mjs        # Valida el conjunto publicable
-â”‚   â”œâ”€â”€ validar-local.ps1         # Gate local: suite + compilaciÃ³n + hashes + tests
-â”‚   â””â”€â”€ proteger-rama.ps1         # Exige PR y check validate en master/main
-â”œâ”€â”€ shared/
-â”‚   â”œâ”€â”€ src/main/kotlin/com/anonimo00/shared/
-â”‚   â”‚   â”œâ”€â”€ Embed69.kt            # Reproductor EMBED69 + solver de Anubis
-â”‚   â”‚   â”œâ”€â”€ Vimeos.kt             # Reproductor vimeos (P.A.C.K.E.R + pg_challenge)
-â”‚   â”‚   â”œâ”€â”€ PackedPlayer.kt       # Reproductores con el HLS empaquetado (JS)
-â”‚   â”‚   â”œâ”€â”€ FastApiProvider.kt    # Base para las APIs de WordPress FastAPI
-â”‚   â”‚   â””â”€â”€ SearchHelper.kt       # BÃºsqueda con tÃ­tulos alternativos (TMDB + alias)
-â”‚   â””â”€â”€ src/test/kotlin/.../ProviderTest.kt   # Test funcional compartido
-â”œâ”€â”€ <13 mÃ³dulos de proveedor>/
-â””â”€â”€ .github/workflows/
-    â”œâ”€â”€ validate-pr.yml           # CI obligatorio de cada PR (check `validate`)
-    â””â”€â”€ build.yml                 # Valida y publica en `builds` desde master/main
+├── build.gradle.kts              # Configuración raíz + mapa de verificadores
+├── settings.gradle.kts           # Incluye automáticamente cada módulo
+├── repo.json                     # Manifiesto del repositorio (URL para la app)
+├── publicar.ps1                  # Gate local → commit → push → PR → checks → merge
+├── tools/
+│   ├── verify.mjs                # Suite funcional en vivo (11 proveedores)
+│   ├── changed-modules.mjs       # Selecciona módulos/proveedores modificados
+│   ├── prepare-build.mjs         # Prepara .cs3 + manifiesto con hashes reales
+│   ├── pin-build.mjs             # Fija las URLs a un commit inmutable
+│   ├── validate-build.mjs        # Valida el conjunto publicable
+│   ├── validar-local.ps1         # Gate local: suite + compilación + hashes + tests
+│   └── proteger-rama.ps1         # Exige PR y check validate en master/main
+├── shared/
+│   ├── src/main/kotlin/com/anonimo00/shared/
+│   │   ├── Embed69.kt            # Reproductor EMBED69 + solver de Anubis
+│   │   ├── Vimeos.kt             # Reproductor vimeos (P.A.C.K.E.R + pg_challenge)
+│   │   ├── PackedPlayer.kt       # Reproductores con el HLS empaquetado (JS)
+│   │   ├── FastApiProvider.kt    # Base para las APIs de WordPress FastAPI
+│   │   └── SearchHelper.kt       # Búsqueda con títulos alternativos (TMDB + alias)
+│   └── src/test/kotlin/.../ProviderTest.kt   # Test funcional compartido
+├── <13 módulos de proveedor>/
+└── .github/workflows/
+    ├── validate-pr.yml           # CI obligatorio de cada PR (check `validate`)
+    └── build.yml                 # Valida y publica en `builds` desde master/main
 ```
 
 `shared/` se incrusta en cada `.cs3` con
-`sourceSets["main"].java.srcDir("../shared/src/main/kotlin")`, asÃ­ que los
+`sourceSets["main"].java.srcDir("../shared/src/main/kotlin")`, así que los
 reproductores comunes no se duplican. El `ProviderTest.kt` de `shared/src/test`
-se comparte igual: cada mÃ³dulo ejecuta la misma prueba funcional.
+se comparte igual: cada módulo ejecuta la misma prueba funcional.
 
 ### Flujo de datos de un proveedor
 
-1. **CatÃ¡logo / bÃºsqueda** â†’ HTML (o API) â†’ `SearchResponse`.
-2. **Ficha** â†’ `MovieLoadResponse` / `TvSeriesLoadResponse` con poster, aÃ±o,
+1. **Catálogo / búsqueda** → HTML (o API) → `SearchResponse`.
+2. **Ficha** → `MovieLoadResponse` / `TvSeriesLoadResponse` con poster, año,
    sinopsis y lista de episodios.
-3. **Enlaces** â†’ `loadLinks` devuelve `ExtractorLink`:
+3. **Enlaces** → `loadLinks` devuelve `ExtractorLink`:
    - si el reproductor es conocido por CloudStream, se delega en `loadExtractor`;
    - si no, se resuelve a mano (`Vimeos`, `PackedPlayer`, API de vidara, nupload,
-     hgcloud, ok.ru, megaplayâ€¦) y se entrega **el HLS ya resuelto** con su
+     hgcloud, ok.ru, megaplay…) y se entrega **el HLS ya resuelto** con su
      `Referer` y sus cabeceras.
-4. **ReproducciÃ³n** â†’ la app reproduce el M3U8 con las cabeceras indicadas.
+4. **Reproducción** → la app reproduce el M3U8 con las cabeceras indicadas.
 
 Regla de oro del proyecto: **un extractor puede "casar" con la URL y no
-entregar ningÃºn enlace**. Por eso todos los `loadLinks` cuentan los enlaces
+entregar ningún enlace**. Por eso todos los `loadLinks` cuentan los enlaces
 realmente entregados y, si son cero, tiran de la reserva (`PackedPlayer`).
-Un mirror caÃ­do no puede invalidar al proveedor.
+Un mirror caído no puede invalidar al proveedor.
 
 ---
 
-## 4. Referencia tÃ©cnica por familia de reproductor
+## 4. Referencia técnica por familia de reproductor
 
 Este es el conocimiento duro: lo que hay que saber para volver a arreglar
 cada sitio cuando cambia.
 
-### vimeos.net â€” `shared/Vimeos.kt`
+### vimeos.net — `shared/Vimeos.kt`
 
 - La playlist va **empaquetada con el packer de Dean Edwards** (base 36) y se
-  desempaqueta con el `getAndUnpack` de CloudStream; de ahÃ­ salen el m3u8 y los
-  subtÃ­tulos (`.vtt`).
+  desempaqueta con el `getAndUnpack` de CloudStream; de ahí salen el m3u8 y los
+  subtítulos (`.vtt`).
 - Formato actual: el reproductor publica un reto **`pg_challenge`** (`form#playback`)
   y luego una credencial en `XVSPlaybackGuard.create(...)`. El HLS **solo** se
   puede pedir con la cabecera **`X-XVS-Playback`**.
-- El CDN **rechaza el user-agent mÃ³vil de Android** (403) aunque la credencial
+- El CDN **rechaza el user-agent móvil de Android** (403) aunque la credencial
   sea correcta: hay que usar un **UA de escritorio**
   (`Vimeos.DESKTOP_USER_AGENT`).
-- En Gnula/Cinecalidad el reproductor puede venir envuelto en una pÃ¡gina
+- En Gnula/Cinecalidad el reproductor puede venir envuelto en una página
   `videoapp.zip`: hay que leer su `iframe[src]` primero.
 
-### EMBED69 â€” `shared/Embed69.kt`
+### EMBED69 — `shared/Embed69.kt`
 
 - `dataLink` en claro con los servidores por idioma; cada enlace va cifrado con
   **AES-256-CBC** y la clave es `SHA-256(LINK_CHALLENGE + LINK_SALT)`.
-- `embed69.org` estÃ¡ protegido por **Anubis** (proof of work): `Embed69.kt`
+- `embed69.org` está protegido por **Anubis** (proof of work): `Embed69.kt`
   resuelve el reto, saca las cookies y descifra los enlaces.
 - **No se traducen los dominios**: `morencius.com`, `dhtpre.com`, `hglink.to`
   son mirrors reales. Traducirlos a `vidhidepro.com`/`streamwish.to` entrega
   404. `fixHost` solo se usa para una lista corta de mirrors de streamwish que
-  sÃ­ estÃ¡n caÃ­dos (`swdyu`, `cybervynx`, `dumbalag`).
+  sí están caídos (`swdyu`, `cybervynx`, `dumbalag`).
 
 > **El reproductor tiene dos formatos (corregido en la v70).** En unas
-> pelÃ­culas los servidores van en el array `dataLink` cifrado; en otras (series y
-> animes, como *Sword Art Online Progressive*) la pÃ¡gina **no trae `dataLink`**:
+> películas los servidores van en el array `dataLink` cifrado; en otras (series y
+> animes, como *Sword Art Online Progressive*) la página **no trae `dataLink`**:
 > publica una lista con un `<li>` por servidor:
 >
 > ```html
@@ -239,21 +239,21 @@ cada sitio cuando cambia.
 >
 > `data-lang="0"` es Latino y `data-lang="2"` Subtitulado; los `<li>` con
 > `data-download="1"` son descargas (1fichier), no reproductores, y se
-> descartan. Antes el plugin solo leÃ­a el primer formato, asÃ­ que esas
-> pelÃ­culas terminaban con *"Enlaces no encontrados"* en la app aunque el
+> descartan. Antes el plugin solo leía el primer formato, así que esas
+> películas terminaban con *"Enlaces no encontrados"* en la app aunque el
 > reproductor tuviera servidores de sobra. El parseo vive ahora en
-> `Embed69.parseServerList()`, una **funciÃ³n pura** probada en la JVM con una
-> pÃ¡gina real capturada
+> `Embed69.parseServerList()`, una **función pura** probada en la JVM con una
+> página real capturada
 > (`FlixLatamProvider/src/test/resources/embed69-list.html`), y el verificador
 > de Node comprueba el formato en vivo contra el reproductor real.
 
-### VidHide / mirrors rotados â€” `shared/PackedPlayer.kt`
+### VidHide / mirrors rotados — `shared/PackedPlayer.kt`
 
 CloudStream no tiene extractores para `morencius.com`, `vibuxer.com`,
-`hglink.to`, `bysejikuar.com`â€¦ pero sus pÃ¡ginas siguen publicando la playlist
+`hglink.to`, `bysejikuar.com`… pero sus páginas siguen publicando la playlist
 dentro de un bloque JavaScript comprimido con el packer de Dean Edwards.
 `PackedPlayer` reproduce el algoritmo del `JsUnpacker` de CloudStream (radix 36
-y mayor, tabla de sÃ­mbolos sustituida palabra a palabra), saca las claves
+y mayor, tabla de símbolos sustituida palabra a palabra), saca las claves
 `hls2`/`hls3`/`hls4`, `file`, `player.src` y `wurl` y devuelve **todas** las
 fuentes, no solo la primera.
 
@@ -262,19 +262,19 @@ de forma directa en FlixLatam (donde el reproductor de embed69 es siempre de
 esa familia).
 
 El reproductor de FlixLatam resuelve con **`links.hls4 || links.hls3 ||
-links.hls2`**, asÃ­ que `hls4` â€”que sirve el propio mirrorâ€” va primero y el CDN
-externo (`*.acek-cdn.com`, que se cae a menudo) despuÃ©s. Cada mirror se
-resuelve **aislado**: si uno falla, se sigue con los demÃ¡s, y si el JavaScript
+links.hls2`**, así que `hls4` —que sirve el propio mirror— va primero y el CDN
+externo (`*.acek-cdn.com`, que se cae a menudo) después. Cada mirror se
+resuelve **aislado**: si uno falla, se sigue con los demás, y si el JavaScript
 no se puede leer se entrega **el enlace original** para que lo resuelvan los
 extractores de CloudStream.
 
 > **Punto ciego corregido (v68).** El verificador de Node usa su propio
-> desempaquetador, asÃ­ que **no cubre el port Kotlin** que corre en la app. En
-> la v67 ese port leÃ­a `groupValues[1]` de un regex cuyos grupos no capturan
-> (`(?:`): en el mÃ³vil lanzaba `IndexOutOfBoundsException: No group 1` y el
+> desempaquetador, así que **no cubre el port Kotlin** que corre en la app. En
+> la v67 ese port leía `groupValues[1]` de un regex cuyos grupos no capturan
+> (`(?:`): en el móvil lanzaba `IndexOutOfBoundsException: No group 1` y el
 > proveedor terminaba siempre con *"Enlaces no encontrados"*, mientras la suite
 > daba verde. Por eso el parseo vive ahora en `PackedPlayer.sources()`, una
-> **funciÃ³n pura** que se prueba en la JVM con una pÃ¡gina real capturada
+> **función pura** que se prueba en la JVM con una página real capturada
 > (`FlixLatamProvider/src/test/resources/morencius-player.html`).
 
 Detalles del formato:
@@ -284,16 +284,16 @@ Detalles del formato:
   (responde `application/vnd.apple.mpegurl` con `#EXTM3U`). Por eso se acepta
   como playlist cuando la clave es `hls*`, y las `.m3u8` van primero en la
   lista (el reproductor las reconoce sin depender del content-type).
-- El JavaScript publica ademÃ¡s ficheros `.txt` de informe y `.mp4`: no se
+- El JavaScript publica además ficheros `.txt` de informe y `.mp4`: no se
   ofrecen.
 
 
-### Vidara â€” `vidara.to` / `vidaraa.cc`
+### Vidara — `vidara.to` / `vidaraa.cc`
 
-- La pÃ¡gina publica un espejo en la variable `MIRROR`; la API se llama en ese
+- La página publica un espejo en la variable `MIRROR`; la API se llama en ese
   espejo, porque el dominio principal empieza a responder **429**.
 - API: `POST <origen>/api/stream` con
-  `{"filecode":"<code>","device":"web","codecs":[]}` â†’ devuelve `streaming_url`.
+  `{"filecode":"<code>","device":"web","codecs":[]}` → devuelve `streaming_url`.
 - El verificador y los proveedores **reintentan con espera creciente** cuando
   la API devuelve 429 y **cachean** las playlists ya resueltas.
 
@@ -308,7 +308,7 @@ empaquetada (`links.hls4`). Se resuelve con `resolveHgCloud` y, si falla, con
 
 El dominio real tiene **una sola "u"**. `resolveNupload`/`unwrapNupload`
 desempaquetan la respuesta y hay que mandar `Origin: https://nupload.my` y la
-clave de sesiÃ³n al pedir los segmentos.
+clave de sesión al pedir los segmentos.
 
 ### ok.ru (VerPeliculasUltra)
 
@@ -322,77 +322,77 @@ responden; el verificador lo detecta, lo anota y salta al siguiente servidor.
 Se replican los extractores upstream de CloudStream: `links.hls2` para
 StreamWish, `wurl` para MixDrop, `player.src` para Mp4Upload, `POST /download`
 para Hexload. Cuando el hoster solo publica MP4, se acepta **medio directo**
-comprobado con `Range` y su cookie de sesiÃ³n (no se puede exigir HLS).
+comprobado con `Range` y su cookie de sesión (no se puede exigir HLS).
 
 ### FastAPI de WordPress (Gnula, Cinecalidad)
 
 `/wp-api/v1/listing/{tipo}`, `/search`, `/single/{tipo}`,
 `/single/episodes/list` y `/player`. Ojo: el tramo `/listing/{x}` no filtra
-nada, el filtro real es el parÃ¡metro `postType`, asÃ­ que hay que enviar los
+nada, el filtro real es el parámetro `postType`, así que hay que enviar los
 dos.
 
 ### DooPlay + film (AnimeOnline)
 
-- **`www.veranime.ninja` (DooPlay, fuente primaria)** â€” responde sin reto de
-  Cloudflare y trae el mismo catÃ¡logo en espaÃ±ol. Tarjetas `article.item` y
-  `article.w_item_a`, bÃºsqueda por la **API REST**
-  (`/wp-json/wp/v2/{tvshows,movies}?search=â€¦`), episodios en
+- **`www.veranime.ninja` (DooPlay, fuente primaria)** — responde sin reto de
+  Cloudflare y trae el mismo catálogo en español. Tarjetas `article.item` y
+  `article.w_item_a`, búsqueda por la **API REST**
+  (`/wp-json/wp/v2/{tvshows,movies}?search=…`), episodios en
   `#seasons ul.episodios li` (`.numerando` = "temporada - episodio") y
   reproductores en `#playeroptionsul li[data-post][data-nume]`. Esos `li` se
   resuelven con un `POST /wp-admin/admin-ajax.php?action=doo_player_ajax`, que
-  devuelve un iframe de **darkanimes.com**: su pÃ¡gina trae
+  devuelve un iframe de **darkanimes.com**: su página trae
   `<script id="msp-data">` con la clave `pk` y los servidores en `url` =
   **base64 xor** con `pk`.
 - Los hosts antiguos (`ver2.animeonline.ninja`, `animeonline.one`,
   `animeonline.ninja`, `ww3`, `ww4`) ya **no existen** (NXDOMAIN).
 - **Plantilla film** (9anime.qpon): `.flw-item`, `.server-item a.btn[data-hash]`
-  (base64) â†’ url interna `/stream/<id>/sub` â†’ iframe de **megaplay.buzz**, que
-  exige el `Referer` del sitio que lo embebe y devuelve `tracks` (subtÃ­tulos
+  (base64) → url interna `/stream/<id>/sub` → iframe de **megaplay.buzz**, que
+  exige el `Referer` del sitio que lo embebe y devuelve `tracks` (subtítulos
   `.vtt`) y `enc`, un payload **AES-256-CBC** con la clave/iv fijos de su
   javascript que contiene el `master.m3u8`.
 
 ### Others
 
-- **Latanime**: `a.play-video[data-player]` en base64 (sin cifrar) â†’ hosters
+- **Latanime**: `a.play-video[data-player]` en base64 (sin cifrar) → hosters
   (hexload, mixdrop, mp4upload, savefiles, mega, voe).
-- **SeriesLan**: `/api/rest/v1/episodes` â†’ `player.serieslan.live` â†’ vimeos con
+- **SeriesLan**: `/api/rest/v1/episodes` → `player.serieslan.live` → vimeos con
   JWT; en la ficha, `div.Video iframe[src]` es la URL del reproductor.
 - **FlixCorn**: `/external/<id>` **solo responde JSON si se pide como AJAX**;
-  el servidor sale de `div.cap-server-row` â†’ `a.cap-btn--direct[href^=/external/]`.
-- **VerGnula**: `a.gn-srv[href]` â†’ pÃ¡gina intermedia â†’ `div.Video iframe[src]`;
-  la bÃºsqueda usa el endpoint de sugerencias `/wp-json/gnula/v1/suggest?q=`.
+  el servidor sale de `div.cap-server-row` → `a.cap-btn--direct[href^=/external/]`.
+- **VerGnula**: `a.gn-srv[href]` → página intermedia → `div.Video iframe[src]`;
+  la búsqueda usa el endpoint de sugerencias `/wp-json/gnula/v1/suggest?q=`.
 - **VerPeliculasUltra**: `div.play-btn-cont[data-src]` (hgcloud, ok.ru, powvideo).
 - **SoloLatino**: **WebView real** (el sitio cierra el cliente HTTP). El
-  `User-Agent` y los *Client Hints* deben **coherentes entre sÃ­**: se declara
+  `User-Agent` y los *Client Hints* deben **coherentes entre sí**: se declara
   Chrome en ambos (`Sec-CH-UA: "Google Chrome"`). Antes se declaraba Brave en
-  los Client Hints y el sitio respondÃ­a *"App no autorizada"*.
-- **HDFull**: login con usuario/contraseÃ±a â†’ cookie `PHPSESSID` guardada en
+  los Client Hints y el sitio respondía *"App no autorizada"*.
+- **HDFull**: login con usuario/contraseña → cookie `PHPSESSID` guardada en
   preferencias y reutilizada; tabla de servidores y cifrado `ad`.
 
 ---
 
-## 5. VerificaciÃ³n
+## 5. Verificación
 
 ### `tools/verify.mjs`
 
-Reproduce la lÃ³gica de los proveedores Kotlin (mismos selectores) contra los
+Reproduce la lógica de los proveedores Kotlin (mismos selectores) contra los
 sitios reales. Por proveedor comprueba:
 
-1. que el catÃ¡logo devuelve contenido,
+1. que el catálogo devuelve contenido,
 2. que el buscador devuelve resultados **relevantes** para la consulta,
-3. que la pÃ¡gina 2 del buscador trae resultados distintos (paginaciÃ³n),
-4. que la ficha se lee bien (tÃ­tulo, aÃ±o, pÃ³ster, episodios),
-5. que los enlaces resueltos devuelven **vÃ­deo reproducible**:
+3. que la página 2 del buscador trae resultados distintos (paginación),
+4. que la ficha se lee bien (título, año, póster, episodios),
+5. que los enlaces resueltos devuelven **vídeo reproducible**:
    - **HLS**: el master debe traer variantes o una pista multimedia; se baja la
      variante, se exige que traiga segmentos y el primer segmento debe entregar
-     bytes que no sean HTML (esto Ãºltimo evitÃ³ falsos positivos),
+     bytes que no sean HTML (esto último evitó falsos positivos),
    - **MP4 directo** (hexload, mixdrop, mp4upload): medio directo con `Range`,
-     comprobando tipo de contenido y tamaÃ±o mÃ­nimo.
+     comprobando tipo de contenido y tamaño mínimo.
 
 El verificador **no se queda con el primer servidor que responde**: prueba
-todos los mirrors y extractores de cada pelÃ­cula (nupload, hgcloud, vidara,
-embed69, ok.ru, streamwish, hosters de multiserverâ€¦) y da el tÃ­tulo por bueno
-cuando alguno entrega vÃ­deo reproducible. Es el mismo criterio que usa la app.
+todos los mirrors y extractores de cada película (nupload, hgcloud, vidara,
+embed69, ok.ru, streamwish, hosters de multiserver…) y da el título por bueno
+cuando alguno entrega vídeo reproducible. Es el mismo criterio que usa la app.
 
 ```bash
 node tools/verify.mjs              # todos
@@ -402,98 +402,98 @@ node tools/verify.mjs flixlatam animeonline
 
 Detalles de red que evitan falsos negativos:
 
-- `fetch` siempre con `AbortSignal.timeout(20000)` (la seÃ±al sigue viva
+- `fetch` siempre con `AbortSignal.timeout(20000)` (la señal sigue viva
   durante la lectura del cuerpo).
-- Reintentos: 2 por peticiÃ³n, 3 dentro de `checkPlaylist` cuando procede.
+- Reintentos: 2 por petición, 3 dentro de `checkPlaylist` cuando procede.
 - Hosts que no contestan se memorizan (`unreachableHosts`) y el CDN de ok.ru
   tiene un aviso propio (`okRuCdnBlocked`): no se vuelve a esperar lo mismo en
-  cada pelÃ­cula del catÃ¡logo.
-- El tiempo de espera total de una comprobaciÃ³n es de 10 minutos
+  cada película del catálogo.
+- El tiempo de espera total de una comprobación es de 10 minutos
   (`ProviderTest.kt`).
 
 ### Red bloqueada: `SKIP` no es `FAIL`
 
-El runner de GitHub Actions y algunas redes domÃ©sticas **no llegan** a ciertos
+El runner de GitHub Actions y algunas redes domésticas **no llegan** a ciertos
 sitios: Cloudflare responde con el reto gestionado o con *"you have been
-blocked"*, algunos CDN cortan la conexiÃ³n y otros no contestan nunca. Eso no
-significa que el proveedor estÃ© roto: significa que **desde aquÃ­ no se puede
+blocked"*, algunos CDN cortan la conexión y otros no contestan nunca. Eso no
+significa que el proveedor esté roto: significa que **desde aquí no se puede
 comprobar**.
 
 El verificador distingue los dos casos:
 
-| SituaciÃ³n | Resultado |
+| Situación | Resultado |
 |---|---|
-| El sitio entrega el catÃ¡logo con contenido | se comprueba todo |
-| El catÃ¡logo viene bloqueado (403/429/503, reto de Cloudflare, cuerpo vacÃ­o, conexiÃ³n rechazada, timeout) | **SKIP** del proveedor con el motivo: *Â«el sitio no es accesible desde esta redÂ»* |
-| El catÃ¡logo llega normal pero **sin tarjetas** | **FAIL**: eso sÃ­ es un fallo del sitio o del selector |
+| El sitio entrega el catálogo con contenido | se comprueba todo |
+| El catálogo viene bloqueado (403/429/503, reto de Cloudflare, cuerpo vacío, conexión rechazada, timeout) | **SKIP** del proveedor con el motivo: *«el sitio no es accesible desde esta red»* |
+| El catálogo llega normal pero **sin tarjetas** | **FAIL**: eso sí es un fallo del sitio o del selector |
 
 Reglas para que el gate siga valiendo:
 
-- Cada proveedor se omite **por separado**: un sitio caÃ­do no oculta a los
-  demÃ¡s.
-- Si en la suite completa se omiten **mÃ¡s de un tercio** de los proveedores, el
+- Cada proveedor se omite **por separado**: un sitio caído no oculta a los
+  demás.
+- Si en la suite completa se omiten **más de un tercio** de los proveedores, el
   verificador **falla**: una red que no llega a casi nada no puede validar una
-  publicaciÃ³n.
-- En CI, cada omisiÃ³n sale como `::warning::` en el log.
+  publicación.
+- En CI, cada omisión sale como `::warning::` en el log.
 - El log de un test fallido imprime **toda la salida del verificador**, para
-  que se vea quÃ© comprobaciÃ³n fallÃ³ y no solo el cÃ³digo de salida.
+  que se vea qué comprobación falló y no solo el código de salida.
 
 > El runner de GitHub **no puede** comprobar `flixcorn.net`: Cloudflare le
-> bloquea la IP. Desde la red de trabajo sÃ­ se comprueba (24 tarjetas, HLS
-> 1920Ã—1080). El CI lo marca como omitido, no como roto.
+> bloquea la IP. Desde la red de trabajo sí se comprueba (24 tarjetas, HLS
+> 1920×1080). El CI lo marca como omitido, no como roto.
 
 ### `ProviderTest.kt`
 
-Cada mÃ³dulo ejecuta el mismo test JVM: lanza `node tools/verify.mjs <puerto>`
-con el proveedor del mÃ³dulo y **falla la compilaciÃ³n** si el verificador
-devuelve cÃ³digo distinto de cero. Mapeo en `build.gradle.kts`
-(`verifierByModule`): 11 de los 14 mÃ³dulos tienen verificador; HDFull
+Cada módulo ejecuta el mismo test JVM: lanza `node tools/verify.mjs <puerto>`
+con el proveedor del módulo y **falla la compilación** si el verificador
+devuelve código distinto de cero. Mapeo en `build.gradle.kts`
+(`verifierByModule`): 11 de los 14 módulos tienen verificador; HDFull
 (requiere cuenta), DlnaCaster y TimeFix (utilidades) no.
 
-### `PackedPlayerTest.kt` â€” el port Kotlin, no solo el de Node
+### `PackedPlayerTest.kt` — el port Kotlin, no solo el de Node
 
-El verificador de Node **no ejecuta el cÃ³digo Kotlin que corre en la app**:
+El verificador de Node **no ejecuta el código Kotlin que corre en la app**:
 tiene su propio desempaquetador. Por eso, cuando el port Kotlin se rompe, la
-suite puede estar en verde y la app sin enlaces (pasÃ³ con la v67).
+suite puede estar en verde y la app sin enlaces (pasó con la v67).
 
 `FlixLatamProvider/src/test/kotlin/.../PackedPlayerTest.kt` cierra ese hueco:
-prueba `PackedPlayer.sources()` con una pÃ¡gina real capturada del reproductor
+prueba `PackedPlayer.sources()` con una página real capturada del reproductor
 de VidHide y comprueba que:
 
 1. el JavaScript empaquetado se desempaqueta y trae las claves del player;
 2. se extrae la playlist `.m3u8` **sin excepciones**;
-3. una pÃ¡gina sin packer (el reproductor nuevo, en formato SPA) no lanza nada.
+3. una página sin packer (el reproductor nuevo, en formato SPA) no lanza nada.
 
 Comprobado en local: reintroduciendo el bug, la prueba 2 falla con
 `IndexOutOfBoundsException`. El CI ejecuta estas pruebas porque
 `tools/changed-modules.mjs` trata cualquier cambio en `shared/` como un cambio
 que puede afectar a todos los proveedores.
 
-### `Embed69ListTest.kt` â€” el segundo formato del reproductor
+### `Embed69ListTest.kt` — el segundo formato del reproductor
 
 El reproductor de EMBED69 publica los servidores de dos maneras (array
 `dataLink` cifrado o lista `<li data-url>`). El verificador de Node usa su
-propio parser, asÃ­ que el formato nuevo se cubre con una prueba del port
+propio parser, así que el formato nuevo se cubre con una prueba del port
 Kotlin: `FlixLatamProvider/src/test/kotlin/.../Embed69ListTest.kt` lee
 `Embed69.parseServerList()` con un fragmento real del reproductor
 (`embed69-list.html`) y comprueba que:
 
-1. se leen los cuatro reproductores que publica la pÃ¡gina;
+1. se leen los cuatro reproductores que publica la página;
 2. las descargas directas (`1fichier`) se descartan;
 3. se distingue el idioma de cada servidor (LAT y SUB);
 4. el referer que se entrega es el del reproductor;
-5. una pÃ¡gina sin servidores no lanza nada.
+5. una página sin servidores no lanza nada.
 
 ### Red de seguridad del CI
 
-- `validate-pr.yml` (obligatorio en cada PR): tests Gradle de los mÃ³dulos
-  modificados â†’ suite funcional completa â†’ compilaciÃ³n â†’ manifiesto y hashes.
+- `validate-pr.yml` (obligatorio en cada PR): tests Gradle de los módulos
+  modificados → suite funcional completa → compilación → manifiesto y hashes.
   Los pasos de red tienen reintentos (suite: 3 intentos; Gradle: 5 intentos).
-- `build.yml` (tras el merge): repite todo y ademÃ¡s **publica** en `builds`.
+- `build.yml` (tras el merge): repite todo y además **publica** en `builds`.
 
 ---
 
-## 6. PublicaciÃ³n
+## 6. Publicación
 
 ```powershell
 winget install --id GitHub.cli -e   # una sola vez
@@ -502,178 +502,190 @@ gh auth login
 .\publicar.ps1 -Mensaje "fix(proveedores): corregir reproductor de PelisPlusHD"
 ```
 
-`publicar.ps1` hace todo el recorrido y **no se salta ningÃºn control**:
+`publicar.ps1` hace todo el recorrido y **no se salta ningún control**:
 
-1. `tools/validar-local.ps1`:
-   `node --check` de los scripts â†’ suite funcional completa â†’ `gradlew clean make
-   makePluginsJson` â†’ `prepare-build.mjs` â†’ `validate-build.mjs` â†’
-   `ProviderTest` de los 14 mÃ³dulos â†’ `git diff --check`.
+1. `tools/validar-local.ps1` — por defecto **selectivo** (solo lo que cambió):
+   `node --check` de los scripts → `changed-modules.mjs --status` detecta los
+   módulos y proveedores afectados → suite funcional (`verify.mjs`) solo de los
+   proveedores cambiados → `gradlew :Módulo:testDebugUnitTest :Módulo:make`
+   solo de los módulos cambiados (sin `clean`) → `git diff --check`. Con
+   `-Full` se ejecuta la validación completa de siempre (suite entera,
+   `clean make makePluginsJson` y tests de los 14 módulos).
    **Si algo falla, no se crea commit, no se sube nada.**
-2. Commit con mensaje convencional en espaÃ±ol (`tools/commit-message.mjs` lo
+2. Commit con mensaje convencional en español (`tools/commit-message.mjs` lo
    deriva de los archivos modificados si no se pasa `-Mensaje`).
 3. Push a una rama `automation/...`. **Nunca hay push directo a `master`.**
 4. Abre el PR (o reutiliza el abierto) y **espera al check `validate`** emitido
-   por GitHub Actions (`app_id=15368`). No hay *bootstrap* del check.
-5. `tools/proteger-rama.ps1` aplica la protecciÃ³n de `master` **antes** de
-   fusionar: exige PR, exige el check `validate`, prohÃ­be force-push, borrados y
+   por GitHub Actions (`app_id=15368`). No hay *bootstrap* del check. El check
+   del PR también es incremental: prueba y compila solo lo que cambió.
+5. `tools/proteger-rama.ps1` aplica la protección de `master` **antes** de
+   fusionar: exige PR, exige el check `validate`, prohíbe force-push, borrados y
    push directos.
 6. Fusiona el PR (`--squash`), espera el `build.yml` y sincroniza `master`.
 
-### QuÃ© publica `build.yml`
+### Qué publica `build.yml` (incremental)
 
-1. Calcula la **versiÃ³n**: `max(nÂº de ejecuciÃ³n, versiÃ³n publicada + 1)`. La
-   versiÃ³n nunca retrocede, aunque la publicaciÃ³n anterior se hiciera a mano y
+1. Calcula la **versión**: `max(nº de ejecución, versión publicada + 1)`. La
+   versión nunca retrocede, aunque la publicación anterior se hiciera a mano y
    el contador del workflow quedara desincronizado (`tools/next-version.mjs`).
-   El nÃºmero llega a Gradle por `PLUGIN_VERSION` (las variables `GITHUB_*` son
+   El número llega a Gradle por `PLUGIN_VERSION` (las variables `GITHUB_*` son
    reservadas y no se pueden sobreescribir de forma fiable).
-2. Compila con esa versiÃ³n comÃºn (asÃ­ la app detecta la actualizaciÃ³n sin
-   tocar ningÃºn `version` a mano).
-3. `prepare-build.mjs` recalcula `fileHash` (SHA-256) y `fileSize` **desde los
-   bytes finales**.
+2. **Solo compila los módulos que cambiaron** (sin `clean`): el resto ya está
+   publicado y no se recompila.
+3. `tools/merge-manifest.mjs` **mezcla** el manifiesto nuevo con el ya
+   publicado en la rama `builds`: los plugins recompilados llevan la versión
+   nueva y sus `.cs3` frescos; los no modificados **conservan su versión, sus
+   hashes y sus bytes** (se arrastran validando que el hash publicado coincide
+   con el fichero: si alguien tocara un `.cs3` sin recompilar, la publicación
+   se bloquea).
 4. `validate-build.mjs` comprueba que el conjunto de `.cs3` coincide
-   exactamente con el manifiesto, que los hashes y tamaÃ±os son correctos, que
-   las URL identifican los bytes de forma segura y que `repo.json` es vÃ¡lido.
-5. Se sube un **primer commit** a `builds` solo con los `.cs3` y un **segundo**
-   con `plugins.json`/`repo.json` apuntando a ese commit
+   exactamente con el manifiesto, que los hashes y tamaños son correctos, que
+   las URL identifican los bytes de forma segura, que `repo.json` es válido y
+   que cada plugin tiene la versión nueva **o** la que ya tenía publicada.
+5. Se sube un **primer commit** a `builds` solo con los `.cs3` que cambiaron y
+   un **segundo** con `plugins.json`/`repo.json` apuntando a ese commit
    (`tools/pin-build.mjs`). Las URL quedan **inmutables**:
-   `raw.githubusercontent.com/â€¦/<sha-de-40>/<Plugin>.cs3`.
-6. Al final se **comprueba por HTTP** que cada URL pÃºblica devuelve
-   exactamente el SHA-256 y el tamaÃ±o del manifiesto.
+   `raw.githubusercontent.com/…/<sha-de-40>/<Plugin>.cs3`.
+6. Al final se **comprueba por HTTP** que cada URL pública devuelve
+   exactamente el SHA-256 y el tamaño del manifiesto.
+
+CloudStream actualiza **plugin por plugin** (compara `internalName` +
+`version`), así que los no recompilados no se vuelven a descargar.
 
 Motivo de las URL inmutables: si el manifiesto se cachea y los `.cs3` no (o al
-revÃ©s), CloudStream acaba con *"Extension hash mismatch"* y falla la
-instalaciÃ³n de todas las extensiones a la vez.
+revés), CloudStream acaba con *"Extension hash mismatch"* y falla la
+instalación de todas las extensiones a la vez.
 
 ---
 
 ## 7. Problemas conocidos y bloqueos
 
-| # | Tema | Estado | QuÃ© hacer |
+| # | Tema | Estado | Qué hacer |
 |---|---|---|---|
-| 1 | **SoloLatino** bloquea las peticiones hechas con `fetch()` desde el WebView | Corregido (v70) | El sitio **no** rechaza por el user-agent ni por las Client Hints (comprobado con el protocolo DevTools en el mÃ³vil: acepta cualquier combinaciÃ³n). Lo que bloqueaba Cloudflare eran las peticiones de `fetch()`, que salen sin las Client Hints; ahora cada pÃ¡gina se pide como navegaciÃ³n. AdemÃ¡s la espera por el cupo de peticiones ya no se come el tiempo del navegador (90 s) y el error que se informa es el real. |
-| 2 | Cloudflare bloquea el cliente HTTP de **SoloLatino** | Workaround | El proveedor usa WebView real; el verificador omite catÃ¡logo/bÃºsqueda/ficha de ese sitio. |
-| 3 | **HDFull** sin credenciales | Bloqueado | La validaciÃ³n de vÃ­deo real necesita usuario y contraseÃ±a. |
+| 1 | **SoloLatino** bloquea las peticiones hechas con `fetch()` desde el WebView | Corregido (v70) | El sitio **no** rechaza por el user-agent ni por las Client Hints (comprobado con el protocolo DevTools en el móvil: acepta cualquier combinación). Lo que bloqueaba Cloudflare eran las peticiones de `fetch()`, que salen sin las Client Hints; ahora cada página se pide como navegación. Además la espera por el cupo de peticiones ya no se come el tiempo del navegador (90 s) y el error que se informa es el real. |
+| 2 | Cloudflare bloquea el cliente HTTP de **SoloLatino** | Workaround | El proveedor usa WebView real; el verificador omite catálogo/búsqueda/ficha de ese sitio. |
+| 3 | **HDFull** sin credenciales | Bloqueado | La validación de vídeo real necesita usuario y contraseña. |
 | 4 | CDN de **ok.ru** no contesta desde la red de pruebas | Informativo | Se anota y se pasa al siguiente servidor; no invalida al proveedor. |
 | 5 | Mirrors de **embed69** (`*.acek-cdn.com`) a veces fuera de servicio | Workaround | Fallback al siguiente mirror; en la app se ofrecen todas las fuentes. |
-| 6 | API de **vidara** devuelve 429 | Resuelto | Reintentos con espera creciente + cachÃ© de playlists. |
-| 7 | VerificaciÃ³n **en dispositivo** | Hecho (v68) | Comprobado con ADB en un **moto g52** con **CloudStream 4.9.1**: asÃ­ se localizÃ³ el bug del port Kotlin (`No group 1`) que la suite de Node no veÃ­a. Con la v68 ya instalada, FlixLatam resuelve el HLS y **la pelÃ­cula se reproduce** en el mÃ³vil. |
-| 8 | **HLS directo** en hosters que solo dan MP4 | Documentado | Se acepta medio directo con `Range`; no se puede exigir HLS ahÃ­. |
-| 9 | Cloudflare bloquea la IP del **runner de GitHub** (`flixcorn.net` entre otros) | Workaround | El verificador omite el proveedor con el motivo; si se omite mÃ¡s de un tercio de los proveedores, la suite falla. |
-| 10 | **EMBED69** publica los servidores en dos formatos distintos | Resuelto (v70) | Con el array `dataLink` cifrado y con una lista `<li data-url>`. El plugin solo leÃ­a el primero: las pelÃ­culas y series del segundo formato terminaban con *"Enlaces no encontrados"*. Ahora se leen los dos (`Embed69.parseServerList()`), con prueba JVM y comprobaciÃ³n en vivo en el verificador. |
+| 6 | API de **vidara** devuelve 429 | Resuelto | Reintentos con espera creciente + caché de playlists. |
+| 7 | Verificación **en dispositivo** | Hecho (v68) | Comprobado con ADB en un **moto g52** con **CloudStream 4.9.1**: así se localizó el bug del port Kotlin (`No group 1`) que la suite de Node no veía. Con la v68 ya instalada, FlixLatam resuelve el HLS y **la película se reproduce** en el móvil. |
+| 8 | **HLS directo** en hosters que solo dan MP4 | Documentado | Se acepta medio directo con `Range`; no se puede exigir HLS ahí. |
+| 9 | Cloudflare bloquea la IP del **runner de GitHub** (`flixcorn.net` entre otros) | Workaround | El verificador omite el proveedor con el motivo; si se omite más de un tercio de los proveedores, la suite falla. |
+| 10 | **EMBED69** publica los servidores en dos formatos distintos | Resuelto (v70) | Con el array `dataLink` cifrado y con una lista `<li data-url>`. El plugin solo leía el primero: las películas y series del segundo formato terminaban con *"Enlaces no encontrados"*. Ahora se leen los dos (`Embed69.parseServerList()`), con prueba JVM y comprobación en vivo en el verificador. |
 | 11 | **SoloLatino** rechaza el WebView con *"App no autorizada"* | Corregido (v84) | El WebView añade `X-Requested-With: com.lagradost.cloudstream3` y el sitio solo acepta `XMLHttpRequest`. Se sobrescribe en `loadUrl` y en el `fetch()` interno. |
 
 ---
 
-## 8. QuÃ© falta y quÃ© sigue
+## 8. Qué falta y qué sigue
 
 ### Pendiente inmediato
 
-1. **Probar el resto de proveedores en el dispositivo real**: la v68 ya estÃ¡
+1. **Probar el resto de proveedores en el dispositivo real**: la v68 ya está
    instalada (las 14 extensiones cargan `version=68`) y **FlixLatam reproduce**:
-   la pelÃ­cula *"El dÃ­a del crimen"* se abre y el vÃ­deo avanza. Queda repetir la
-   comprobaciÃ³n (catÃ¡logo, bÃºsqueda, ficha y reproducciÃ³n) con los otros
+   la película *"El día del crimen"* se abre y el vídeo avanza. Queda repetir la
+   comprobación (catálogo, búsqueda, ficha y reproducción) con los otros
    proveedores, revisando `logcat` en busca de `ApiError`,
    `DigestException`, `Mismatched digest` o `No se obtuvo ningun enlace`.
-2. **Comprobar SoloLatino en el mÃ³vil**: la v70 pide las pÃ¡ginas como
-   navegaciÃ³n (no con `fetch()`) y espera al cupo de peticiones sin que se
-   agote el tiempo del navegador. Falta ver la bÃºsqueda y la reproducciÃ³n en
+2. **Comprobar SoloLatino en el móvil**: la v70 pide las páginas como
+   navegación (no con `fetch()`) y espera al cupo de peticiones sin que se
+   agote el tiempo del navegador. Falta ver la búsqueda y la reproducción en
    el dispositivo.
 3. **Validar HDFull** con credenciales de prueba.
 
-### Backlog tÃ©cnico
+### Backlog técnico
 
-- Convertir la reproducciÃ³n de **Latanime** a HLS cuando el hoster lo ofrezca
+- Convertir la reproducción de **Latanime** a HLS cuando el hoster lo ofrezca
   (hoy se sirve MP4 directo, que funciona).
-- AÃ±adir **mÃºltiples mirrors de vidara** como lista configurable, no fija en el
-  cÃ³digo.
-- Revisar periÃ³dicamente los extractores upstream de CloudStream (Voe,
+- Añadir **múltiples mirrors de vidara** como lista configurable, no fija en el
+  código.
+- Revisar periódicamente los extractores upstream de CloudStream (Voe,
   StreamWish, MixDrop, Mp4Upload, Hexload, Uqload, VidHidePro, Vidara,
   OkRu) para que `PackedPlayer` siga siendo solo la **reserva**.
-- Considerar una cachÃ© local de `SmartSearch` (TMDB) para no repetir llamadas
-  en cada bÃºsqueda.
+- Considerar una caché local de `SmartSearch` (TMDB) para no repetir llamadas
+  en cada búsqueda.
 - Posible proveedor nuevo: revisar los sitios descartados de la tabla de la
-  secciÃ³n 9 por si han cambiado de motor.
+  sección 9 por si han cambiado de motor.
 
-### Sitios ya revisados (no aÃ±adir sin comprobar)
+### Sitios ya revisados (no añadir sin comprobar)
 
 | Sitio | Estado |
 |---|---|
 | `pelisplushd.mx` | Hecho: el sitio real es `pelisplushd1.ws` |
-| `wnv5.gnula.cc` | Hecho: el sitio real es `gnula.la`; el `.cc` estÃ¡ bloqueado por Cloudflare |
+| `wnv5.gnula.cc` | Hecho: el sitio real es `gnula.la`; el `.cc` está bloqueado por Cloudflare |
 | `ww4.animeonline.ninja` | Hecho: el sitio real es `www.veranime.ninja`; el `.ninja` viejo no resuelve |
 | `hdfull.to` | Hecho como `HdfullProvider`: el dominio real es `hdfull.org` |
 | `hackstore2.com` | Descartado: es un sitio de descargas, sin reproductor |
 | `cinemultimediaflix.com` | Descartado: solo enlaces de descarga (GoFile, MediaFire, Drive), sin m3u8 |
-| `animejara.com` | Descartado: todo el sitio y su CDN `hj.animejara.com` estÃ¡n detrÃ¡s del reto de Cloudflare |
+| `animejara.com` | Descartado: todo el sitio y su CDN `hj.animejara.com` están detrás del reto de Cloudflare |
 
 ---
 
 ## 9. Reglas del proyecto
 
-Estas reglas son **invariables**. Si hay que romper alguna, se cambia aquÃ­
+Estas reglas son **invariables**. Si hay que romper alguna, se cambia aquí
 primero y se explica en el commit.
 
 1. **Nada llega a `master` sin pasar el gate local, el CI y los checks.**
-   `publicar.ps1` es la Ãºnica puerta: valida, publica la rama, abre el PR,
+   `publicar.ps1` es la única puerta: valida, publica la rama, abre el PR,
    espera el check `validate`, protege la rama y fusiona.
 2. **Nunca push directo a `master`.** Todo cambio sale por PR.
 3. **La rama principal se protege antes de fusionar** y exige el check
-   `validate` emitido por GitHub Actions (`app_id=15368`), ademÃ¡s de PR.
-4. **El versionado es global y automÃ¡tico** (`GITHUB_RUN_NUMBER`). No se edita
+   `validate` emitido por GitHub Actions (`app_id=15368`), además de PR.
+4. **El versionado es global y automático** (`GITHUB_RUN_NUMBER`). No se edita
    `version` a mano ni se suben `.cs3` a mano.
 5. **El manifiesto se genera desde los bytes finales**: `fileHash`, `fileSize` y
-   URL se calculan despuÃ©s de compilar, nunca se editan a mano.
+   URL se calculan después de compilar, nunca se editan a mano.
 6. **Los `.cs3` se publican con URL inmutable** a un commit de `builds`.
 7. **Un fallo de red no es un fallo del proveedor**: el verificador y la app
    prueban todos los servidores disponibles.
 8. **Los cambios locales no se publican**: `cs-player.png`,
-   `tools/emulator.ps1` y los ficheros de pruebas locales estÃ¡n en
+   `tools/emulator.ps1` y los ficheros de pruebas locales están en
    `.gitignore`. Los cambios de `TimeFixPlugin` se conservan.
-9. **Mensajes de commit convencionales en espaÃ±ol**:
-   `fix(proveedores): â€¦`, `feat(proveedores): â€¦`, `chore(ci): â€¦`,
-   `docs: â€¦`. El cuerpo explica el *porquÃ©*.
-10. **El verificador es la especificaciÃ³n**: si un proveedor cambia, se
+9. **Mensajes de commit convencionales en español**:
+   `fix(proveedores): …`, `feat(proveedores): …`, `chore(ci): …`,
+   `docs: …`. El cuerpo explica el *porqué*.
+10. **El verificador es la especificación**: si un proveedor cambia, se
     actualiza `tools/verify.mjs` en el mismo commit, para que CI detecte la
-    regresiÃ³n.
-11. **No se usa emulador para la verificaciÃ³n** (decisiÃ³n del propietario): la
-    comprobaciÃ³n en dispositivo se hace manualmente sobre la versiÃ³n publicada.
+    regresión.
+11. **No se usa emulador para la verificación** (decisión del propietario): la
+    comprobación en dispositivo se hace manualmente sobre la versión publicada.
 
 ---
 
 ## 10. Detalles de compatibilidad con CloudStream
 
-- **BÃºsqueda paginada** (`search(query, page)`): la app la usa para el botÃ³n
-  "expandir" de la vista de bÃºsqueda. Implementada en los sitios que paginan
+- **Búsqueda paginada** (`search(query, page)`): la app la usa para el botón
+  "expandir" de la vista de búsqueda. Implementada en los sitios que paginan
   (sololatino, pelisplushd, gnula, cinecalidad, serieslan, ver.gnula.one,
   verpeliculasultra).
-- **BÃºsqueda rÃ¡pida** (`hasQuickSearch` + `quickSearch`): activa el panel de
-  bÃºsqueda rÃ¡pida de CloudStream.
-- **BÃºsqueda con tÃ­tulos alternativos** (`shared/SearchHelper.kt`): los sitios
-  latinos guardan el tÃ­tulo local y el original por separado, y casi ningÃºn
+- **Búsqueda rápida** (`hasQuickSearch` + `quickSearch`): activa el panel de
+  búsqueda rápida de CloudStream.
+- **Búsqueda con títulos alternativos** (`shared/SearchHelper.kt`): los sitios
+  latinos guardan el título local y el original por separado, y casi ningún
   buscador indexa los dos (en gnula, *"finding nemo"* da 0 resultados aunque
-  *"Buscando a Nemo"* estÃ¡ en el catÃ¡logo). `smartSearch`:
-  1. normaliza acentos, puntuaciÃ³n y artÃ­culos para comparar,
-  2. prueba variantes de la consulta si la bÃºsqueda directa es pobre,
-  3. consulta TMDB (con la key pÃºblica que ya distribuye CloudStream) para
-     obtener el tÃ­tulo en espaÃ±ol y el original, y busca tambiÃ©n por ellos,
-  4. recuerda los alias vistos durante la sesiÃ³n (incluido el `original_title`
+  *"Buscando a Nemo"* está en el catálogo). `smartSearch`:
+  1. normaliza acentos, puntuación y artículos para comparar,
+  2. prueba variantes de la consulta si la búsqueda directa es pobre,
+  3. consulta TMDB (con la key pública que ya distribuye CloudStream) para
+     obtener el título en español y el original, y busca también por ellos,
+  4. recuerda los alias vistos durante la sesión (incluido el `original_title`
      de la API de gnula/cinecalidad),
   5. fusiona, quita duplicados y ordena por relevancia.
-  `quickSearch` usa una versiÃ³n ligera (sin TMDB) porque la app la llama
+  `quickSearch` usa una versión ligera (sin TMDB) porque la app la llama
   mientras se escribe.
 - **Iconos verificados**: todos los `iconUrl` devuelven imagen.
 
 ---
 
-## 11. HDFull: usuario y contraseÃ±a
+## 11. HDFull: usuario y contraseña
 
-`HdfullProvider` es el Ãºnico que necesita cuenta (el sitio es privado). Tras
-instalarlo, abre los **ajustes de la extensiÃ³n** (el icono de tuerca que
+`HdfullProvider` es el único que necesita cuenta (el sitio es privado). Tras
+instalarlo, abre los **ajustes de la extensión** (el icono de tuerca que
 CloudStream muestra junto al proveedor) y escribe el **usuario** y la
-**contraseÃ±a** de hdfull. La extensiÃ³n inicia sesiÃ³n, guarda la cookie
+**contraseña** de hdfull. La extensión inicia sesión, guarda la cookie
 `PHPSESSID` en las preferencias y la reutiliza; si caduca, vuelve a entrar con
 las credenciales guardadas. Sin credenciales, el proveedor muestra el mismo
-diÃ¡logo al buscar o abrir el catÃ¡logo.
+diálogo al buscar o abrir el catálogo.
 
 ---
 
@@ -682,8 +694,11 @@ diÃ¡logo al buscar o abrir el catÃ¡logo.
 Requiere JDK 17 y el SDK de Android (compila con `compileSdk 35`).
 
 ```powershell
-# control de calidad completo (lo que bloquea la publicaciÃ³n)
+# control de calidad selectivo (solo lo que cambió; lo que usa publicar.ps1)
 .\tools\validar-local.ps1
+
+# control de calidad completo (todo el repositorio)
+.\tools\validar-local.ps1 -Full
 
 # solo compilar
 .\gradlew.bat make makePluginsJson
@@ -693,16 +708,34 @@ Requiere JDK 17 y el SDK de Android (compila con `compileSdk 35`).
 ./gradlew make makePluginsJson   # Linux / macOS
 ```
 
-La salida queda en `<MÃ³dulo>/build/<MÃ³dulo>.cs3` y `build/plugins.json`.
+La salida queda en `<Módulo>/build/<Módulo>.cs3` y `build/plugins.json`.
 
 ---
 
 ## 13. Nota final
 
-La versiÃ³n ya no se edita a mano: `build.gradle.kts` la toma de
-`GITHUB_RUN_NUMBER`, asÃ­ que cada publicaciÃ³n de `build.yml` genera un nÃºmero
-nuevo para todos los mÃ³dulos y la app detecta la actualizaciÃ³n. El workflow
-independiente de validaciÃ³n de PR no consume ese contador.
+La versión ya no se edita a mano. Con la **publicación incremental**, solo los
+módulos recompilados de cada entrega llevan la versión nueva (la app
+actualiza plugin por plugin); los no modificados conservan la suya y sus bytes
+ya publicados. El workflow independiente de validación de PR no consume ese
+contador.
+
+---
+
+## 14. Documentación adicional
+
+| Documento | Contenido |
+|---|---|
+| [`docs/DLNA.md`](docs/DLNA.md) | Arquitectura del emisor DLNA, sincronización celular↔TV, rarezas de los Samsung y cómo se diagnostica con adb |
+| [`docs/PLAYLISTS.md`](docs/PLAYLISTS.md) | Plugin de listas: uso, orden de reproducción, prioridad de descargas, re-resolución y límites |
+| [`docs/PUBLICACION.md`](docs/PUBLICACION.md) | Flujo de publicación incremental, herramientas y qué hace cada una |
+| [`CHANGELOG.md`](CHANGELOG.md) | Cambios por entrega |
+| [`PLAN.md`](PLAN.md) | Plan maestro del trabajo en curso y decisiones registradas |
+
+> **Nota sobre la propiedad intelectual de este proyecto:** fue creado 100%
+> por IA (asistente de programación) por iniciativa de su usuario; la
+> revisión, las pruebas en dispositivo y las decisiones de producto son del
+> usuario.
 
 
 <!-- CI trigger: 12/16/2026 15:02:56 -->

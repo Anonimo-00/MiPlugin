@@ -1,5 +1,8 @@
 param(
-    [string]$Mensaje = ""
+    [string]$Mensaje = "",
+    # Por defecto la validacion local es selectiva (solo lo que cambio).
+    # Con -Full se ejecuta la validacion completa de siempre.
+    [switch]$Full
 )
 
 $ErrorActionPreference = "Stop"
@@ -82,9 +85,15 @@ try {
         throw "No se pudo determinar la rama actual."
     }
 
-    Write-Host "Validando TODO antes de crear el commit..." -ForegroundColor Cyan
-    Write-Host "Esto incluye suite funcional completa, compilacion y hashes reales." -ForegroundColor Cyan
-    & "$root/tools/validar-local.ps1"
+    if ($Full) {
+        Write-Host "Validando TODO antes de crear el commit (modo completo)..." -ForegroundColor Cyan
+        Write-Host "Esto incluye suite funcional completa, compilacion y hashes reales." -ForegroundColor Cyan
+        & "$root/tools/validar-local.ps1" -Full
+    } else {
+        Write-Host "Validando lo que CAMBIO antes de crear el commit (modo selectivo)..." -ForegroundColor Cyan
+        Write-Host "Usa -Full para la validacion completa de siempre." -ForegroundColor Cyan
+        & "$root/tools/validar-local.ps1"
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "La validacion local fallo. No se ha creado commit ni se ha subido nada."
     }
