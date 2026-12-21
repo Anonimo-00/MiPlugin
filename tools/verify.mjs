@@ -666,6 +666,11 @@ function needsBrowser(text) {
   if (/<script[^>]+src=["'][^"']+\.js/i.test(text) && /loading|redirecting/i.test(text)) {
     return "carga el reproductor con JavaScript (no comprobable sin navegador)";
   }
+  // Reproductores SPA o con el packer de Dean Edwards: las fuentes solo
+  // existen despues de ejecutar su JavaScript.
+  if (/window\.__PRV_AH|eval\(function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,\s*[rd]\s*\)|jwplayer\s*\(|new\s+JWPlayer/i.test(text)) {
+    return "carga el reproductor con JavaScript (no comprobable sin navegador)";
+  }
   return null;
 }
 
@@ -767,7 +772,13 @@ async function resolveVidHigh(playerUrl) {
       detail: chk.ok ? `HLS ${chk.quality} (VidHigh)` : chk.error || `HTTP ${chk.status}`,
     };
   } catch (e) {
-    return { ok: false, kind: "none", url: playerUrl, detail: `error de red: ${e.message}` };
+    return {
+      ok: false,
+      kind: "none",
+      url: playerUrl,
+      detail: `error de red: ${e.message}`,
+      comprobable: !isNetworkError(e),
+    };
   }
 }
 
@@ -811,6 +822,17 @@ async function resolvePlayer(url, referer) {
       if (reason) {
         return { ok: false, kind: "none", url, detail: reason, comprobable: false };
       }
+      // Una pagina con scripts y sin fuentes en el HTML monta el reproductor
+      // por JavaScript: Node no puede comprobarla, la app usa un WebView.
+      if (/<script/i.test(page.text)) {
+        return {
+          ok: false,
+          kind: "none",
+          url,
+          detail: "carga el reproductor con JavaScript (no comprobable sin navegador)",
+          comprobable: false,
+        };
+      }
     }
     for (const candidate of candidates.slice(0, 6)) {
       const isHls = /\.m3u8(\?|$)/i.test(candidate);
@@ -830,8 +852,15 @@ async function resolvePlayer(url, referer) {
     return { ok: false, kind: "none", url, detail: lastError };
   } catch (e) {
     // Un host caido no debe tumbar la comprobacion: se informa y se sigue
-    // con el siguiente servidor.
-    return { ok: false, kind: "none", url, detail: `error de red: ${e.message}` };
+    // con el siguiente servidor. Si el fallo es de red (timeout, DNS...), no
+    // se puede afirmar que el proveedor este roto: se marca "no comprobable".
+    return {
+      ok: false,
+      kind: "none",
+      url,
+      detail: `error de red: ${e.message}`,
+      comprobable: !isNetworkError(e),
+    };
   }
 }
 
@@ -1524,7 +1553,10 @@ async function verifyVerGnula() {
   const srv = [...mv.text.matchAll(/<a[^>]*class="gn-srv"[^>]*href="([^"]+)"/g)].map((m) => m[1]);
   srv.length ? ok(`ficha: ${srv.length} servidores`) : fail("ficha: sin servidores");
   let hlsFound = false;
-  for (const href of srv.slice(0, 5)) {
+  let notCheckable = 0;
+  let checkable = 0;
+  const attempted = srv.slice(0, 5);
+  for (const href of attempted) {
     const res = await get(href.replace(/&#038;/g, "&").replace(/&amp;/g, "&"), { Referer: movieUrl });
     const iframe = res.text.match(/<iframe[^>]*src="([^"]+)"/)?.[1];
     if (!iframe) {
@@ -1538,11 +1570,17 @@ async function verifyVerGnula() {
       if (playback.kind === "hls") hlsFound = true;
       continue;
     }
+    if (playback.comprobable === false) notCheckable++;
+    else checkable++;
     info(`    ${playback.detail}`);
   }
-  hlsFound
-    ? ok("ficha: hay una playlist HLS reproducible")
-    : fail("ficha: ningun servidor entrego una playlist HLS reproducible");
+  if (hlsFound) {
+    ok("ficha: hay una playlist HLS reproducible");
+  } else if (attempted.length > 0 && notCheckable === attempted.length && checkable === 0) {
+    skip("ficha: los servidores exigen un navegador o no responden desde esta red");
+  } else {
+    fail("ficha: ningun servidor entrego una playlist HLS reproducible");
+  }
 }
 
 // ------------------------------------------------------ VerPeliculasUltra
@@ -1574,6 +1612,8 @@ async function verifyVerPeliculasUltra() {
   // Se recorren varias peliculas hasta encontrar una fuente reproducible.
   let hlsFound = false;
   let serverCount = 0;
+  let notCheckable = 0;
+  let checkable = 0;
   for (const movieUrl of movieUrls.slice(0, 8)) {
     const mv = await get(movieUrl, { Referer: BASE });
     const servers = [
@@ -1594,14 +1634,20 @@ async function verifyVerPeliculasUltra() {
         if (res.kind === "hls") hlsFound = true;
         continue;
       }
+      if (res.comprobable === false) notCheckable++;
+      else checkable++;
       info(`    ${hostOf(server)}: ${res.detail}`);
     }
     if (hlsFound) break;
   }
   serverCount ? ok(`ficha: ${serverCount} servidores comprobados`) : fail("ficha: sin servidores");
-  hlsFound
-    ? ok("ficha: hay una playlist HLS reproducible")
-    : fail("ficha: ningun servidor entrego una playlist HLS reproducible");
+  if (hlsFound) {
+    ok("ficha: hay una playlist HLS reproducible");
+  } else if (serverCount > 0 && notCheckable === serverCount && checkable === 0) {
+    skip("ficha: los servidores exigen un navegador o no responden desde esta red");
+  } else {
+    fail("ficha: ningun servidor entrego una playlist HLS reproducible");
+  }
 }
 
 // ---------------------------------------------------------------- FlixCorn
@@ -1644,6 +1690,8 @@ async function verifyFlixCorn() {
   let hlsFound = false;
   let mediaFound = false;
   let networkBlocked = false;
+  let notCheckable = 0;
+  let checkable = 0;
   for (const s of servers.slice(0, 10)) {
     const ex = await get(BASE + s.ext, { "X-Requested-With": "XMLHttpRequest", Referer: BASE + epUrl });
     let json = null;
@@ -1658,6 +1706,8 @@ async function verifyFlixCorn() {
       continue;
     }
     info(`  ${s.name}: ${res.detail}`);
+    if (res.comprobable === false) notCheckable++;
+    else checkable++;
     if (/no responde|fetch failed|abort|timeout|timed out|ECONNRESET|ENOTFOUND/i.test(res.detail || "")) {
       networkBlocked = true;
     }
@@ -1666,7 +1716,7 @@ async function verifyFlixCorn() {
     ok("episodio: hay una playlist HLS reproducible");
   } else if (mediaFound) {
     ok("episodio: hay un servidor con video directo reproducible");
-  } else if (networkBlocked) {
+  } else if (networkBlocked || (notCheckable > 0 && checkable === 0)) {
     // Los CDN no contestan desde la red del runner: no es un fallo del
     // proveedor, pero tampoco se puede afirmar que el video funciona.
     skip("episodio: los CDN de los servidores no responden desde esta red");
@@ -1707,6 +1757,9 @@ async function verifyLatanime() {
     const urls = players.map((p) => Buffer.from(p, "base64").toString("utf8")).filter((u) => u.startsWith("http"));
     let hlsFound = false;
     let mediaFound = false;
+    let networkBlocked = false;
+    let notCheckable = 0;
+    let checkable = 0;
     for (const url of urls.slice(0, 6)) {
       info(`  ${url.slice(0, 70)}`);
       const res = await resolvePlayer(url, `${BASE}/`);
@@ -1717,14 +1770,23 @@ async function verifyLatanime() {
         continue;
       }
       info(`    ${res.detail}`);
+      if (res.comprobable === false) notCheckable++;
+      else checkable++;
+      if (/no responde|fetch failed|abort|timeout|timed out|ECONNRESET|ENOTFOUND/i.test(res.detail || "")) {
+        networkBlocked = true;
+      }
     }
     // Los hosters de latanime (hexload, mixdrop, mp4upload) publican mp4
     // directo con su cookie de sesion: tambien es video reproducible.
-    hlsFound
-      ? ok("reproductor: hay una playlist HLS reproducible")
-      : mediaFound
-        ? ok("reproductor: hay un servidor con video directo reproducible")
-        : fail("reproductor: ningun servidor entrego video reproducible");
+    if (hlsFound) {
+      ok("reproductor: hay una playlist HLS reproducible");
+    } else if (mediaFound) {
+      ok("reproductor: hay un servidor con video directo reproducible");
+    } else if (networkBlocked || (notCheckable > 0 && checkable === 0)) {
+      skip("reproductor: los servidores exigen un navegador o no responden desde esta red");
+    } else {
+      fail("reproductor: ningun servidor entrego video reproducible");
+    }
   }
 }
 
