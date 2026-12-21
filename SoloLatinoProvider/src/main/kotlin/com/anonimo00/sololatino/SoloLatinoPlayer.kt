@@ -158,9 +158,11 @@ internal object SoloLatinoPlayer {
             val html = browser.html(pageUrl)
             var buttons = Jsoup.parse(html).select("button.server-btn")
             var servers = resolveServers(browser, buttons)
-            // Si no hay servidores, puede ser que la pagina viniera de cache
-            // o incompleta: se vuelve a pedir forzando recarga antes de rendirse.
-            if (servers.isEmpty()) {
+            // Si no hay servidores, o todos salen con url vacia (el canje de
+            // tokens fallo porque la pagina viniera de cache con tokens
+            // caducados), se vuelve a pedir forzando recarga antes de
+            // rendirse.
+            if (servers.isEmpty() || servers.all { it.url.isBlank() }) {
                 SoloLatinoWeb.forceReload = true
                 val html2 = browser.html(pageUrl)
                 buttons = Jsoup.parse(html2).select("button.server-btn")

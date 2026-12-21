@@ -487,7 +487,7 @@ async function checkPlaylist(
     }
     return result;
   } catch (e) {
-    return { ok: false, status: 0, quality: "?", error: e.message };
+    return { ok: false, status: 0, quality: "?", error: e.message, network: isNetworkError(e) };
   }
 }
 
@@ -1356,9 +1356,11 @@ async function verifyPelisPlusHD() {
   const nuuploads = servers.filter((url) => url.includes("nupload.my/watch/"));
   if (nuuploads.length) {
     let reproduced = false;
+    let networkOnly = true;
     for (const nuupload of nuuploads) {
       const source = await resolveNupload(nuupload);
       if (!source) {
+        networkOnly = false;
         info("nuupload: no se pudo decodificar la playlist");
         continue;
       }
@@ -1370,11 +1372,16 @@ async function verifyPelisPlusHD() {
         reproduced = true;
         break;
       }
+      if (!chk.network) networkOnly = false;
       info("nuupload: " + (chk.error || ("HTTP " + chk.status)));
     }
-    reproduced
-      ? ok("nuupload: al menos un servidor es reproducible")
-      : fail("nuupload: ningun servidor entrego una playlist reproducible");
+    if (reproduced) {
+      ok("nupload: al menos un servidor es reproducible");
+    } else if (networkOnly) {
+      skip("nupload: el CDN no responde desde esta red");
+    } else {
+      fail("nupload: ningun servidor entrego una playlist reproducible");
+    }
   } else {
     info("la pelicula de prueba no usa nuupload");
   }

@@ -1,10 +1,16 @@
 package com.anonimo00.flixlatam
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -13,15 +19,32 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.lang.ref.WeakReference
 
 /**
  * WebView minimal para FlixLatam: carga reproductores protegidos por Cloudflare
- * (hglink.to, morencius.com...) y extrae enlaces .m3u8 del DOM.
+ * (hglink.to, morencius.com, voe.sx...) y extrae enlaces .m3u8.
  *
  * SoloLatino ya demuestra que Cloudflare bloquea el HTTP directo a estos
  * dominios y que solo un WebView real los puede abrir. Aqui no se reimplementa
  * todo el machinery de SoloLatinoWeb (cache, cuota, client hints...): solo lo
  * justo para abrir un reproductor, esperar a que aparezca su playlist y leerla.
+ *
+ * ## Como saca el .m3u8
+ *
+ * El playlist de estos reproductores casi nunca esta en el HTML inicial: lo
+ * pide el JavaScript del player unos segundos despues de cargar la pagina (via
+ * XHR/fetch). Por eso se miran dos sitios a la vez:
+ *
+ *  1. **Peticiones de red interceptadas** ([shouldInterceptRequest]): es la
+ *     forma mas fiable, porque atrapa la peticion del .m3u8 aunque el enlace
+ *     este cifrado o se genere en tiempo de reproduccion.
+ *  2. **El DOM**: por si el playlist viene embebido en un `video[src]` o en una
+ *     URL suelta del javascript.
+ *
+ * Como el .m3u8 puede tardar unos segundos en aparecer, [extractM3u8] sondea
+ * ambas fuentes hasta que encuentra algo (o se cumple el tiempo de espera).
  */
 internal object FlixLatamWeb {
     private const val TAG = "FlixLatam"
@@ -29,14 +52,40 @@ internal object FlixLatamWeb {
     /** Timeout para cargar una pagina del reproductor. */
     private const val LOAD_TIMEOUT_MS = 15_000L
 
+    /** Tiempo maximo esperando a que el player pida el playlist (.m3u8). */
+    private const val WAIT_M3U8_MS = 10_000L
+
+    /** Timeout de cada `evaluateJavascript`: si el renderer se queda colgado
+     *  (reto de Cloudflare) no se deja colgar la resolucion entera. */
+    private const val RAW_TIMEOUT_MS = 12_000L
+
     @Volatile
     private var view: WebView? = null
 
     @Volatile
     private var released = false
 
+    @Volatile
+    private var context: Context? = null
+
+    /** Referencia debil a la Activity actual: el WebView tiene que formar
+     *  parte de una ventana para cargar en todas las versiones de Android. */
+    @Volatile
+    private var activityRef: WeakReference<Activity>? = null
+
+    /** URLs .m3u8 capturadas de las peticiones de red (ademas del DOM). */
+    private val interceptedStreams = mutableListOf<String>()
+
+    /** Inicializa el navegador con el contexto del plugin. Debe llamarse desde
+     *  `Plugin.load()` para poder adjuntar el WebView a la ventana. */
+    fun attach(ctx: Context) {
+        released = false
+        if (context == null) context = ctx.applicationContext
+        (ctx as? Activity)?.let { activityRef = WeakReference(it) }
+    }
+
     /**
-     * Carga [url] y espera hasta que el documento esté listo.
+     * Carga [url] y espera hasta que el documento este listo.
      *
      * Devuelve true si la navegacion ocurrio (la URL cambio), false si hubo
      * timeout.
@@ -46,6 +95,9 @@ internal object FlixLatamWeb {
         headers: Map<String, String> = emptyMap(),
         timeoutMs: Long = LOAD_TIMEOUT_MS,
     ): Boolean {
+        // Estado limpio por servidor: no mezclar el .m3u8 de un reproductor
+        // con el del anterior.
+        synchronized(interceptedStreams) { interceptedStreams.clear() }
         val web = ensureView()
         val started = System.currentTimeMillis()
         val previous = evalRaw("location.href") ?: ""
@@ -86,44 +138,80 @@ internal object FlixLatamWeb {
     }
 
     /**
-     * Extrae URLs .m3u8 del DOM de la pagina cargada.
+     * Espera el playlist y devuelve las URLs .m3u8 encontradas.
      *
-     * Busca en etiquetas video[src], source[src], iframe[src] y en URLs sueltas
-     * del JavaScript de la pagina.
+     * Sondea el DOM y las peticiones de red interceptadas hasta que aparece al
+     * menos una (y da un breve margen para capturar las demas calidades) o se
+     * agota [WAIT_M3U8_MS].
      */
     internal suspend fun extractM3u8(): List<String> {
-        val dom = currentDom()
-        if (dom.isBlank()) return emptyList()
+        val found = linkedSetOf<String>()
+        val deadline = System.currentTimeMillis() + WAIT_M3U8_MS
+        while (System.currentTimeMillis() < deadline) {
+            collectM3u8(found)
+            if (found.isNotEmpty()) {
+                // El player suele pedir todas las calidades casi a la vez: se
+                // da un poco mas de margen para no perder ninguna.
+                delay(800L)
+                collectM3u8(found)
+                break
+            }
+            delay(400L)
+        }
+        Log.d(TAG, "extractM3u8: ${found.size} playlists")
+        return found.toList()
+    }
 
+    /** Junta los .m3u8 del DOM y de las peticiones interceptadas. */
+    private suspend fun collectM3u8(found: MutableSet<String>) {
+        val dom = currentDom()
+        if (dom.isNotBlank()) found.addAll(extractFromDom(dom))
+        synchronized(interceptedStreams) { found.addAll(interceptedStreams) }
+    }
+
+    /** Busca URLs .m3u8 en el HTML del reproductor. */
+    private fun extractFromDom(dom: String): List<String> {
         val found = mutableListOf<String>()
 
         // video[src], source[src], iframe[src]
-        val srcRegex = Regex("""(?:video|source|iframe)\b[^>]*\bsrc\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        val srcRegex = Regex(
+            """(?:video|source|iframe)\b[^>]*\bsrc\s*=\s*["']([^"']+)["']""",
+            RegexOption.IGNORE_CASE,
+        )
         for (match in srcRegex.findAll(dom)) {
             val url = match.groupValues[1]
             if (url.contains(".m3u8")) found.add(url)
         }
 
         // URLs .m3u8 sueltas en el HTML/JS
-        val urlRegex = Regex("""https?://[^"'\\s\\]+\\.m3u8[^"'\\s\\]*""", RegexOption.IGNORE_CASE)
+        val urlRegex = Regex("""https?://[^"'\\\s\\]+\.m3u8[^"'\\\s\\]*""", RegexOption.IGNORE_CASE)
         for (match in urlRegex.findAll(dom)) {
             found.add(match.value)
         }
 
-        return found.distinct()
+        return found
     }
 
-    /** Libera el WebView. */
+    /** Libera el WebView. Solo se llama al descargar/recargar el plugin. */
     internal fun release() {
         released = true
+        synchronized(interceptedStreams) { interceptedStreams.clear() }
         val old = view
         view = null
         if (old == null) return
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            old.destroy()
+            destroyView(old)
         } else {
-            Handler(Looper.getMainLooper()).post { old.destroy() }
+            Handler(Looper.getMainLooper()).post { destroyView(old) }
         }
+    }
+
+    /** Destruye un WebView y lo retira de la ventana. */
+    private fun destroyView(web: WebView) {
+        runCatching { (web.parent as? ViewGroup)?.removeView(web) }
+        runCatching { web.stopLoading() }
+        runCatching { web.loadUrl("about:blank") }
+        runCatching { web.destroy() }
     }
 
     // ------------------------------------------------------------------ private
@@ -146,21 +234,59 @@ internal object FlixLatamWeb {
         runCatching { CookieManager.getInstance().setAcceptCookie(true) }
         web.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {}
+
+            /**
+             * Se guardan las peticiones .m3u8: el playlist del reproductor se
+             * pide por XHR unos segundos despues de cargar la pagina y casi no
+             * aparece en el DOM, asi que interceptar la red es lo que lo
+             * encuentra. Devolver null deja que la peticion continui normal.
+             */
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?,
+            ): WebResourceResponse? {
+                val url = request?.url?.toString() ?: return null
+                if (url.contains(".m3u8", ignoreCase = true)) {
+                    synchronized(interceptedStreams) {
+                        if (interceptedStreams.size < 30 && url !in interceptedStreams) {
+                            interceptedStreams.add(url)
+                        }
+                    }
+                }
+                return null
+            }
         }
         view = web
+        attachToWindow(web)
         return web
     }
 
-    private fun appContext(): android.content.Context =
-        CloudStreamApp.context ?: error("No hay contexto de Android para el WebView")
+    /**
+     * Anade el WebView a la Activity de forma invisible (1x1). Un WebView fuera
+     * de una jerarquia de ventanas puede no cargar en algunas versiones de
+     * Android (ver SoloLatinoWeb.attachToWindow).
+     */
+    private fun attachToWindow(web: WebView) {
+        runCatching {
+            val activity = activityRef?.get() ?: return@runCatching
+            if (activity.isFinishing || activity.isDestroyed) return@runCatching
+            web.visibility = View.INVISIBLE
+            activity.addContentView(web, ViewGroup.LayoutParams(1, 1))
+        }
+    }
+
+    private fun appContext(): Context =
+        context ?: CloudStreamApp.context ?: error("No hay contexto de Android para el WebView")
 
     private suspend fun evalRaw(script: String): String? = withContext(Dispatchers.Main) {
         val web = ensureView()
-        val deferred = CompletableDeferred<String?>()
-        web.evaluateJavascript(script) { result ->
-            deferred.complete(result)
+        withTimeoutOrNull(RAW_TIMEOUT_MS) {
+            val deferred = CompletableDeferred<String?>()
+            web.evaluateJavascript(script) { result ->
+                deferred.complete(result)
+            }
+            deferred.await()
         }
-        deferred.await()
     }
 
     private suspend fun currentDom(): String =

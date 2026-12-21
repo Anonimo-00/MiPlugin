@@ -34,6 +34,15 @@ internal object SoloLatinoNet {
     private const val READ_TIMEOUT = 30L
 
     /**
+     * Timeouts cortos del respaldo de `document()` (M9). sololatino.net
+     * responde siempre 403 a los clientes scriptados (huella TLS), asi que no
+     * merece la pena esperar los 20-50 s del cliente principal a un fallo
+     * seguro.
+     */
+    private const val FALLBACK_CONNECT_TIMEOUT = 5L
+    private const val FALLBACK_READ_TIMEOUT = 8L
+
+    /**
      * Cliente HTTP propio. Se deriva del de CloudStream (para heredar la
      * cache, las cabeceras y el user-agent de navegador) pero con timeouts
      * adecuados y sin limite total de llamada.
@@ -57,6 +66,36 @@ internal object SoloLatinoNet {
             defaultCacheTime = 0
             defaultCacheTimeUnit = TimeUnit.SECONDS
             // 0 = no sobrescribir los timeouts del cliente con los de NiceHttp.
+            defaultTimeOut = 0L
+            responseParser = app.responseParser
+        }
+    }
+
+    /**
+     * Cliente con timeouts cortos para el respaldo de `document()` (M9).
+     *
+     * sololatino.net responde siempre 403 a los clientes scriptados (la
+     * huella TLS/HTTP decide el bloqueo), asi que esperar los 20-50 s del
+     * cliente principal a un fallo seguro no aporta nada. El cliente
+     * principal ([requests]) conserva los timeouts largos para las llamadas
+     * que de verdad pueden necesitarlos.
+     */
+    val fallbackRequests: Requests by lazy {
+        val client = app.baseClient.newBuilder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectTimeout(FALLBACK_CONNECT_TIMEOUT, TimeUnit.SECONDS)
+            .readTimeout(FALLBACK_READ_TIMEOUT, TimeUnit.SECONDS)
+            .writeTimeout(FALLBACK_READ_TIMEOUT, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.SECONDS)
+            .build()
+        Requests().apply {
+            baseClient = client
+            defaultHeaders = app.defaultHeaders
+            defaultReferer = app.defaultReferer
+            defaultData = app.defaultData
+            defaultCookies = app.defaultCookies
+            defaultCacheTime = 0
+            defaultCacheTimeUnit = TimeUnit.SECONDS
             defaultTimeOut = 0L
             responseParser = app.responseParser
         }

@@ -5,9 +5,7 @@ import com.anonimo00.shared.Embed69
 import com.anonimo00.shared.PackedPlayer
 import com.lagradost.cloudstream3.app
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 
 /** Enlace de reproduccion de un servidor (ya descifrado). */
 internal data class FlixLatamLink(
@@ -124,12 +122,13 @@ internal object FlixLatamPlayer {
                     )
                 }
                 // PackedPlayer usa HTTP directo, que Cloudflare bloquea. Si no
-                // saco playlists, pruebo con WebView para extraer .m3u8 del DOM.
+                // saco playlists, pruebo con WebView: cargo el reproductor y
+                // extraigo el .m3u8 del DOM y de las peticiones de red
+                // interceptadas. El WebView se reutiliza entre servidores y
+                // solo se libera al descargar el plugin (beforeUnload).
                 if (!resolved) {
-                    val m3u8 = withContext(Dispatchers.Main) {
-                        FlixLatamWeb.load(server.url, headers = mapOf("Referer" to server.referer))
-                        FlixLatamWeb.extractM3u8()
-                    }
+                    FlixLatamWeb.load(server.url, headers = mapOf("Referer" to server.referer))
+                    val m3u8 = FlixLatamWeb.extractM3u8()
                     for (url in m3u8) {
                         resolved = true
                         links.putIfAbsent(
@@ -146,7 +145,6 @@ internal object FlixLatamPlayer {
                             ),
                         )
                     }
-                    FlixLatamWeb.release()
                 }
             }
 

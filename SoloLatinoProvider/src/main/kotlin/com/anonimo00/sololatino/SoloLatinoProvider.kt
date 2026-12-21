@@ -100,8 +100,12 @@ class SoloLatinoProvider : MainAPI() {
         val web = tryBrowser(url, waitSelector)
         if (web != null && web.isSuccess) return Jsoup.parse(web.getOrThrow())
         val browserError = web?.exceptionOrNull()?.message
+        // M9: el respaldo HTTP para sololatino.net siempre recibe 403 (la
+        // huella TLS decide el bloqueo), asi que se usa un cliente con
+        // timeouts cortos para no esperar decenas de segundos a un fallo
+        // seguro. El cliente principal queda para las llamadas del reproductor.
         val http = try {
-            Result.success(SoloLatinoNet.requests.get(url).text)
+            Result.success(SoloLatinoNet.fallbackRequests.get(url).text)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
