@@ -40,18 +40,29 @@
 >   `CHANGELOG.md` nuevos.
 > - **PUBLICADO (2026-12-21)**: PR #32 (todo, v91), PR #33 (docs/fixes,
 >   merge si pero el publish de CI cayo por red del runner con vimeos —
->   sin publicacion, sin daño) y PR #34 (rediseño UI listas, **v93** —
->   primera publicacion incremental real: solo PlaylistsPlugin sube de
->   version, los otros 13 se arrastran en v91; CI validate 1m14s frente
->   a 12m33s del run completo). En CloudStream solo debe actualizarse
->   PlaylistsPlugin a v93.
-> - **Pendiente**: (1) el usuario prueba v93 en su movil (chip "+ Lista"
->   en pantallas de contenido, selector de episodios, "Mis listas");
->   (2) reconectar el movil por adb para la prueba E2E del DLNA con la
->   TV real; (3) afinar `changed-modules.mjs` (tocar `.github/` no deberia
->   dispara la verificacion completa — leccion del run fallido de v92; se
->   enviara con la siguiente entrega funcional para no encadenar
->   publicaciones).
+>   sin publicacion, sin daño), PR #34 (rediseño UI listas, **v93**) y
+>   PR #35 (**v94**: descubrimiento DLNA generico con GetTransportInfo
+>   real, urls de listas con base http — `fixUrl` ya no las deforma y las
+>   listas abren —, portadas en lista/item/detalle y gestor dedicado via
+>   `openSettings`).
+> - **PUBLICADO (2026-12-22)**: PR #36 (**v95**: DlnaCaster, Playlists y
+>   SoloLatino). El usuario siguio con el 402 y una lista no reprobo: una
+>   reproduccion SOAP desde la PC con la secuencia exacta del plugin salio
+>   toda en 200 (Play -> TRANSITIONING), asi que TV + servidor + urls
+>   funcionaban y el fallo era un **transporte atascado de la TV** (los
+>   Samsung tardan ~30 s en recuperarse) con un plugin que se rendia a los
+>   ~6 s. Fixes: `waitForReady` sigue sondeando ante errores transitorios;
+>   hasta 3 ciclos de recuperacion con pausas crecientes; HTTP 200 con fault
+>   SOAP dentro cuenta como fallo (`isFaultBody`); diagnostico honesto si la
+>   TV rechaza todo (`tvRejectingEverything`); logs completos de fallos y de
+>   cada peticion al servidor HTTP; la cancelacion del reproductor se
+>   propaga en listas y SoloLatino.
+> - **Pendiente**: (1) actualizar el movil a v95 y repetir la prueba E2E
+>   (DLNA con la TV encendida + una lista reproduciendo) — **bloqueado: el
+>   telefono quedo con patron de bloqueo y adb no puede desbloquearlo**;
+>   (2) afinar `changed-modules.mjs` (tocar `.github/` no deberia dispara
+>   la verificacion completa — se enviara con la siguiente entrega
+>   funcional para no encadenar publicaciones).
 
 > Documento de planificación completo. El usuario lo pidió ANTES de editar
 > cualquier codigo. Las decisiones autonomous quedan registradas aqui con su
