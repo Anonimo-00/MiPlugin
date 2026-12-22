@@ -6,6 +6,40 @@ workflow de publicación (no se edita a mano).
 
 ---
 
+## 2026-12-22 (cuarta entrega) — DLNA tolerante a transportes atascados (v95)
+
+### Corregido
+
+- **DLNA: el 402 persistia tras el fix de descubrimiento (v94)**. Se
+  reprodujo desde la PC la secuencia exacta que envia el plugin y todo
+  contesto 200 (Play -> TRANSITIONING): TV + servidor HTTP del movil + urls
+  funcionaban. El fallo real era un **transporte atascado de la TV** (los
+  Samsung tardan ~30 s, o un vaciado con URI vacia, en recuperarse) mientras
+  el plugin se rendia a los ~6 s de un unico ciclo de recuperacion.
+- **HTTP 200 con un fault SOAP dentro ya no cuenta como exito**: un Samsung
+  con el transporte atascado puede responder "OK" con un UPnPError 402 en el
+  cuerpo; `isFaultBody` lo detecta y dispara la recuperacion.
+- **`waitForReady` ya no abandona con el primer sondeo fallido**: los
+  errores de `GetTransportInfo` son transitorios mientras la TV se
+  recupera; se sigue sondeando hasta el deadline.
+- **"Ultimo recurso" ampliado**: hasta 3 ciclos de reset + recarga + espera +
+  Play con pausas crecientes (ventana de ~30-45 s) cuando el transporte
+  sigue rechazando con 402/400.
+- **Listas/SoloLatino: la cancelacion se propaga** en vez de disfraarse de
+  "no se han encontrado enlaces": el reproductor cancela `loadLinks` si el
+  usuario sale o el player libera la coroutine, y los providers lentos
+  (SoloLatino, ~20-30 s) la sufrían a menudo.
+
+### Añadido
+
+- **Diagnostico honesto cuando la TV rechaza todo** (`tvRejectingEverything`
+  + mensaje de standby/transporte atascado en el dialog de fallo).
+- **Log completo de los fallos SOAP** (600 chars: codigo UPnP y descripcion
+  exacta) y **registro de cada peticion al servidor HTTP** (metodo + ruta +
+  Range): permite verificar en logcat si la TV llega a buscar el video.
+
+---
+
 ## 2026-12-21 (tercera entrega) — DLNA robusto, listas que abren, portadas y gestor
 
 ### Corregido
