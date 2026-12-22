@@ -782,7 +782,7 @@ class DlnaUi(private val applicationContext: Context) {
                         "(play/pausa/seek) controlan tambien la TV. El boton DLNA " +
                         "muestra el estado y permite desconectar."
                 } else {
-                    "El televisor no acepto la orden (${failReason(set, play)})"
+                    "El televisor no acepto la orden (${failReason(set, play, device)})"
                 },
                 url = source.url,
             )
@@ -797,14 +797,30 @@ class DlnaUi(private val applicationContext: Context) {
      * mirase el primero, cuando el que falla es el segundo se diria "ok" y no
      * se sabria que paso.
      */
-    private fun failReason(set: AvTransportClient.Result, play: AvTransportClient.Result): String =
-        if (!set.ok) {
+    private fun failReason(
+        set: AvTransportClient.Result,
+        play: AvTransportClient.Result,
+        device: UpnpDevice,
+    ): String {
+        // 402 en el Set o en el Play: primero se comprueba si la TV rechaza
+        // TODAS las ordenes (apagada de verdad o con el transporte atascado).
+        // Con el mensaje generico el usuario irria detras de un fantasma.
+        if ((!set.ok && set.isInvalidArgs()) || (!play.ok && play.isInvalidArgs())) {
+            if (AvTransportClient.tvRejectingEverything(device)) {
+                return "La TV rechaza todas las ordenes (error UPnP 402): esta " +
+                    "apagada o en espera de red (que no activa el reproductor), " +
+                    "o su transporte esta atascado. Enciendela con el control " +
+                    "remoto y, si sigue igual, reiniciala."
+            }
+        }
+        return if (!set.ok) {
             "no se pudo cargar el video en el televisor (${set.explain()})"
         } else if (!play.ok) {
             "el video se cargo, pero el televisor no inicio la reproduccion (${play.explain()})"
         } else {
             set.explain()
         }
+    }
     /** Publica la descarga en el servidor local y la manda al televisor. */
     private fun sendLocal(
         context: Context,
@@ -848,7 +864,7 @@ class DlnaUi(private val applicationContext: Context) {
                     "(play/pausa/seek) controlan tambien la TV. El boton DLNA " +
                     "muestra el estado y permite desconectar."
             } else {
-                "El televisor no acepto la orden (${failReason(set, play)})"
+                "El televisor no acepto la orden (${failReason(set, play, device)})"
             },
             url = mediaUrl,
         )
@@ -1131,7 +1147,8 @@ class DlnaUi(private val applicationContext: Context) {
                             else -> "conectando..."
                         },
                     )
-                    append("\n\nEl audio lo pone la TV; el movil va en silencio.")
+                    append("\n\nEl audio lo pone la TV; el movil va en silencio")
+                    append("\ny se pausa mientras este dialog esta abierto.")
                     append("\nPlay, pausa y atras/adelante de los botones del")
                     append("\nreproductor controlan tambien la television.")
                 }
@@ -1155,11 +1172,29 @@ class DlnaUi(private val applicationContext: Context) {
                 dialogButton(activity, "Desconectar") { disconnectFromTv(activity) },
             ),
         )
-        AlertDialog.Builder(activity)
+        // El movil se congela mientras el dialog esta abierto: la
+        // sincronizacion se detiene para que esta pausa no rebote a la TV ni
+        // el estado de la TV luche contra la congelacion. Al cerrarlo la
+        // reproduccion se reanuda "como si nada": la sincronizacion vuelve y
+        // realinea las posiciones (el movil va muteado, el salto no se ve).
+        // Si la sesion cerro mientras el dialog estaba abierto (Desconectar),
+        // el movil se queda como lo dejo finishSession.
+        val wasPlaying = runCatching { PlayerBridge.playerState(activity)?.playing }
+            .getOrNull() == true
+        if (wasPlaying) runCatching { PlayerBridge.pauseLocal(activity) }
+        sync?.stop()
+        val dialog = AlertDialog.Builder(activity)
             .setTitle("Sesion DLNA")
             .setView(content)
             .setNegativeButton("Cerrar", null)
-            .show()
+            .create()
+        dialog.setOnDismissListener {
+            if (session != null && wasPlaying) {
+                runCatching { PlayerBridge.playLocal(activity) }
+            }
+            sync?.start()
+        }
+        dialog.show()
     }
 
     private fun dialogButton(context: Context, text: String, action: () -> Unit): Button =

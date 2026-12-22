@@ -246,6 +246,14 @@ class LocalHttpServer {
                     )
                     return
                 }
+                // Se registra cada peticion para poder verificar en el log si
+                // el televisor llega a buscar el video (HEAD de validacion y
+                // GET/Range de streaming).
+                Log.d(
+                    TAG,
+                    "Peticion $method $path" +
+                        (headers["range"]?.let { " Range=$it" } ?: ""),
+                )
                 serve(output, ctx, published.media, headers["range"], method == "HEAD")
             }
         }.onFailure {

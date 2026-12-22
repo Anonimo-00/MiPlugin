@@ -398,7 +398,15 @@ class SoloLatinoProvider : MainAPI() {
             return true
         }
         // Reproductores externos (Voe, Streamwish, Vidhide...): los resuelve
-        // el extractor que CloudStream ya trae.
+        // el extractor que CloudStream ya trae. Se registran las urls
+        // exactas: cuando un dominio del reproductor no matchea con ningun
+        // extractor el fallo es silencioso (devuelven false al instante) y
+        // este log es lo que permite ver que dominios son.
+        android.util.Log.d(
+            SoloLatinoWeb.TAG,
+            "sin enlace directo; reproductores pasados a los extractores de " +
+                "CloudStream: " + links.joinToString { "${it.name} ${it.url.take(90)}" },
+        )
         val found = coroutineScope {
             links.map { link ->
                 async {

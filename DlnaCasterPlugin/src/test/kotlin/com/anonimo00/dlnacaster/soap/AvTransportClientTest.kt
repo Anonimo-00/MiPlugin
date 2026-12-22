@@ -45,6 +45,27 @@ class AvTransportClientTest {
     }
 
     @Test
+    fun `detects SOAP faults in the response body`() {
+        assertTrue(
+            AvTransportClient.isFaultBody(
+                "<s:Fault><faultcode>s:Client</faultcode>" +
+                    "<faultstring>UPnPError</faultstring></s:Fault>",
+            ),
+        )
+        assertTrue(
+            AvTransportClient.isFaultBody("<UPnPError><errorCode>402</errorCode></UPnPError>"),
+        )
+        assertFalse(
+            AvTransportClient.isFaultBody(
+                "<u:GetTransportInfoResponse>" +
+                    "<CurrentTransportState>PLAYING</CurrentTransportState>" +
+                    "</u:GetTransportInfoResponse>",
+            ),
+        )
+        assertFalse(AvTransportClient.isFaultBody(""))
+    }
+
+    @Test
     fun `parses UPnP times into milliseconds`() {
         assertEquals(0L, AvTransportClient.parseUpnpTime("0:00:00"))
         assertEquals(133_323L, AvTransportClient.parseUpnpTime("0:02:13.323"))
