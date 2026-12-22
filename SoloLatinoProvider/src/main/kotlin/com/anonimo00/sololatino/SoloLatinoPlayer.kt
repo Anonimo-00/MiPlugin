@@ -8,6 +8,7 @@ import org.jsoup.Jsoup
 import org.jsoup.select.Elements
 import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
+import kotlinx.coroutines.CancellationException
 
 /** Tipo de enlace resuelto. */
 internal enum class SoloLatinoKind {
@@ -117,6 +118,10 @@ internal object SoloLatinoPlayer {
         val failures = LinkedHashMap<String, String>()
         // Camino principal: todo desde el navegador.
         val web = runCatching { resolveWeb(pageUrl) }.onFailure {
+            // La cancelacion no es un fallo de resolucion (el usuario se fue
+            // o el reproductor cerro): se propaga en vez de disfrazarla de
+            // "no se han encontrado enlaces".
+            if (it is CancellationException) throw it
             error = it
             android.util.Log.w(SoloLatinoWeb.TAG, "Fallo al resolver con el navegador: ${it.message}")
         }.getOrNull()
@@ -127,7 +132,7 @@ internal object SoloLatinoPlayer {
                     SoloLatinoWeb.TAG,
                     "resueltos ${web.links.size} enlaces en " +
                         "${System.currentTimeMillis() - started} ms: " +
-                        web.links.joinToString { it.name },
+                        web.links.joinToString { "${it.name} ${it.kind} ${it.url.take(90)}" },
                 )
                 return web.links
             }
@@ -136,6 +141,7 @@ internal object SoloLatinoPlayer {
         // Respaldo: cliente HTTP normal, por si Cloudflare deja de bloquear a
         // los clientes que no son navegadores.
         val http = runCatching { resolveHttp(pageUrl) }.onFailure {
+            if (it is CancellationException) throw it
             if (error == null) error = it
             android.util.Log.w(SoloLatinoWeb.TAG, "Fallo al resolver por HTTP: ${it.message}")
         }.getOrDefault(emptyList())
@@ -199,6 +205,9 @@ internal object SoloLatinoPlayer {
                     for (link in resolveWebUrl(browser, server, pageUrl)) {
                         links.putIfAbsent(link.url, link)
                     }
+                } catch (e: CancellationException) {
+                    // Cancelado desde fuera: no se prueba con mas servidores.
+                    throw e
                 } catch (e: Exception) {
                     val reason = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
                     failures[server.label] = reason

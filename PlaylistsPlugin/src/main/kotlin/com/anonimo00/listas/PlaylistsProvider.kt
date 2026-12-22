@@ -162,13 +162,18 @@ class PlaylistsProvider(
                         Log.w(TAG, "Referencia circular en la lista")
                     } else {
                         var resolved = false
-                        runCatching {
+                        try {
                             api.loadLinks(candidate.dataUrl, isCasting, subtitleCallback) { link ->
                                 callback(link)
                                 resolved = true
                             }
-                        }.onFailure {
-                            Log.w(TAG, "La re-resolucion en ${candidate.apiName} fallo: ${it.message}")
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            // Todo el loadLinks fue cancelado desde fuera (el
+                            // reproductor libero la coroutine): probar con el
+                            // siguiente candidato seria inutil, se propaga.
+                            throw cancelled
+                        } catch (error: Exception) {
+                            Log.w(TAG, "La re-resolucion en ${candidate.apiName} fallo: ${error.message}")
                         }
                         if (resolved) {
                             Log.d(TAG, "Item '${item.title}' re-resuelto en ${candidate.apiName}")

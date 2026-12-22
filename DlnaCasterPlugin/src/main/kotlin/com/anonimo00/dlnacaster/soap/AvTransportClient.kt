@@ -27,6 +27,14 @@ object AvTransportClient {
     /** Reintentos adicionales de `Play` cuando el TV devuelve 701. */
     private const val MAX_PLAY_701_RETRIES = 2
 
+    /**
+     * Ciclos de "ultimo recurso" (reset + recarga + espera + Play) cuando el
+     * transporte sigue rechazando el Play con 402. Los estados sucios del
+     * transporte de Samsung pueden tardar unos 30 s en pasar, asi que se
+     * encadenan ciclos con pausas crecientes en vez de rendirse al primero.
+     */
+    private const val MAX_LAST_RESORT_CYCLES = 3
+
     /** Un candado por televisor: las ordenes SOAP nunca se intercalan. */
     private val castLocks = ConcurrentHashMap<String, Any>()
 
@@ -436,11 +444,27 @@ object AvTransportClient {
         set = recovery.set
         var play = recovery.play
 
-        // Ultimo recurso: 402 en el Play sin metadatos de por medio = el
-        // transporte esta sucio (típico despues de un cast fallido anterior).
-        // Un reset + recarga + espera + Play resuelve esos casos.
-        if (!play.ok && play.isInvalidArgs() && !recovery.allowMetadata) {
+        // Ultimo recurso: el Play sigue rechazado con 402 (o un 400 del
+        // transporte) sin metadatos de por medio = el transporte esta sucio
+        // (tipico despues de un cast fallido anterior) o el televisor aun se
+        // esta recuperando. Esos estados pueden tardar unos 30 s en pasar,
+        // asi que se encadenan ciclos de reset + recarga + espera + Play con
+        // pausas crecientes en vez de rendirse al primer intento.
+        var cycles = 0
+        while (
+            !play.ok &&
+            !recovery.allowMetadata &&
+            (play.isInvalidArgs() || play.code == 400) &&
+            cycles < MAX_LAST_RESORT_CYCLES
+        ) {
+            cycles++
+            Log.w(
+                TAG,
+                "El Play sigue fallando (" + play.explain() + "); " +
+                    "ciclo de recuperacion $cycles/$MAX_LAST_RESORT_CYCLES",
+            )
             resetTransport(device)
+            pause(1_000L * cycles)
             val reloaded = loadUri(
                 device, mediaUrl, title, subtitleUrl, mimeType, false,
             )
@@ -485,8 +509,11 @@ object AvTransportClient {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             val info = getTransportInfo(device)
-            if (!info.ok) return
-            if (info.state.uppercase() in READY_STATES) return
+            // Un sondeo con error es transitorio mientras el televisor se
+            // recupera (un transporte sucio hace que todo responda 400/402):
+            // se sigue sondeando hasta el deadline en vez de rendirse, porque
+            // puede volver a responder en cualquier sondteo.
+            if (info.ok && info.state.uppercase() in READY_STATES) return
             pause(stepMs)
         }
     }
@@ -793,8 +820,14 @@ object AvTransportClient {
                 (if (code in 200..299) connection.inputStream else connection.errorStream)
                     ?.readBytes()?.toString(Charsets.UTF_8).orEmpty()
             }.getOrDefault("")
-            val ok = code in 200..299
-            Log.d(TAG, "SOAP $action -> $code ${if (!ok) response.take(200) else ""}")
+            // HTTP 200 no implica exito: un Samsung con el transporte atascado
+            // puede contestar "OK" con un UPnPError 402 dentro. Confiar solo
+            // en el codigo daria un exito falso y el Play fallaria en cadena.
+            val ok = code in 200..299 && !isFaultBody(response)
+            // El fallo se registra entero (hasta 600 chars): el sobre SOAP trae
+            // el codigo UPnP y la descripcion exacta del rechazo, y truncarlo
+            // antes dejaba el diagnostico a ciegas.
+            Log.d(TAG, "SOAP $action -> $code ${if (!ok) response.take(600) else ""}")
             Result(ok, code, response.take(detailLimit))
         } finally {
             connection.disconnect()
@@ -802,6 +835,34 @@ object AvTransportClient {
     }.onFailure {
         Log.w(TAG, "Fallo la orden SOAP $action: ${it.message}")
     }.getOrElse { Result(false, 0, it.message.orEmpty()) }
+
+    /**
+     * true si el cuerpo de la respuesta es una falla SOAP.
+     *
+     * [send] la usa para no fiarse solo del codigo HTTP: un televisor con el
+     * transporte atascado puede responder 200 con un `UPnPError` dentro.
+     */
+    internal fun isFaultBody(body: String): Boolean =
+        body.contains("<s:Fault", ignoreCase = true) ||
+            body.contains("<UPnPError", ignoreCase = true) ||
+            body.contains("<faultcode", ignoreCase = true)
+
+    /**
+     * true si la TV rechaza hasta una lectura inocente (GetTransportInfo) con
+     * 402 "Invalid Args".
+     *
+     * Es la senal de que la TV esta apagada de verdad (la espera de red no
+     * activa el reproductor) o de que el transporte esta atascado: ninguna
+     * secuencia de ordenes funcionara hasta que el usuario la encienda con el
+     * control remoto.
+     */
+    fun tvRejectingEverything(device: UpnpDevice): Boolean {
+        val info = send(
+            device, "GetTransportInfo", "<InstanceID>0</InstanceID>",
+            detailLimit = 400,
+        )
+        return !info.ok && info.isInvalidArgs()
+    }
 
     /**
      * Prefijos de modelo de los televisores Samsung (UN40..., QN90...,
