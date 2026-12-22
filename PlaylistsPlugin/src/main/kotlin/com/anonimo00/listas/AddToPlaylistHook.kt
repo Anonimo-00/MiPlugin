@@ -4,33 +4,51 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.Application
 import android.content.Context
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import android.view.View
-import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
-import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
-import com.anonimo00.listas.PlayerSnapshot.toItem
+import com.lagradost.cloudstream3.APIHolder
 import java.lang.ref.WeakReference
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Boton "Lista" en el reproductor de CloudStream.
+ * Boton de listas en las pantallas de contenido de CloudStream.
  *
- * Mismo patron de integracion que el plugin DLNA: callbacks de ciclo de vida
- * de la activity + un sondeo ligero que coloca el boton en la fila de
- * controles cuando hay un reproductor en pantalla (y lo abandona cuando no
- * lo hay). No se modifica ninguna vista existente: se ANYADE un boton mas a
- * la fila, con el mismo aspecto que sus hermanos.
+ * **No hay ningun boton dentro del reproductor** (pedido explicito del
+ * usuario): todo el flujo vive fuera de el.
  *
- * - **Pulsar**: captura lo que se esta reproduciendo ([PlayerSnapshot]) y
- *   ofrece anadirlo a una lista existente o crear una nueva.
- * - **Pulsacion larga**: gestiona las listas (renombrar, borrar, reordenar
- *   y quitar items).
+ *  - En cualquier pantalla de resultado (la que se abre al tocar una
+ *    pelicula, una serie o una lista) aparece un chip "+ Lista" (o "Listas"
+ *    dentro de una lista guardada), colocado entre las insignas de metadatos
+ *    o, si no es posible, sobre el poster.
+ *  - Pelicula: elegir lista (o crear una) y se añade directamente.
+ *  - Serie/anime: selector de episodios con casillas (en orden) y luego la
+ *    lista destino.
+ *  - Dentro de una lista guardada, el chip abre su menu: anadir contenido
+ *    buscando en TODOS los providers instalados, renombrar, borrar y
+ *    gestionar elementos (subir/bajar/borrar).
+ *
+ * La integracion es el mismo patron que usa DlnaCasterPlugin: callbacks de
+ * ciclo de vida + un sondeo ligero que coloca el chip cuando hay una
+ * pantalla de contenido visible. Se lee que contenido es desde los
+ * `arguments` públicos del fragment ([ResultScreen]); no se toca nada mas.
  */
 class AddToPlaylistHook(
     private val context: Context,
@@ -39,10 +57,25 @@ class AddToPlaylistHook(
 
     private companion object {
         const val TAG = "MisListas"
-        const val BUTTON_TAG = "com.anonimo00.listas.button"
+
+        /** Nombre del propio proveedor (se excluye de las busquedas). */
+        const val SELF_NAME = "Mis Listas"
+
+        /** Maximo de episodios ofrecidos en el selector. */
+        const val MAX_EPISODES = 400
+
+        /** Maximo de resultados de la busqueda multi-provider. */
+        const val MAX_RESULTS = 60
+
+        /** Tiempo por provider en la busqueda multi-provider. */
+        const val SEARCH_TIMEOUT_MS = 12_000L
+
+        /** Tiempo maximo para cargar la ficha de un contenido. */
+        const val LOAD_TIMEOUT_MS = 30_000L
     }
 
     private val handler = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var application: Application? = null
     private var callbacks: Application.ActivityLifecycleCallbacks? = null
@@ -78,7 +111,12 @@ class AddToPlaylistHook(
         app.registerActivityLifecycleCallbacks(lifecycle)
     }
 
-    /** Deja de vigilar y libera todo. */
+    /**
+     * Deja de vigilar. Ojo: NO cancela el scope de corrutinas, porque
+     * `start()` llama a `stop()` para reiniciar la vigilancia y un scope
+     * cancelado no se puede reutilizar. Las operaciones pendientes
+     * terminan solas.
+     */
     fun stop() {
         stopPolling()
         val app = application
@@ -109,167 +147,299 @@ class AddToPlaylistHook(
                 stopPolling()
                 return
             }
-            placeButton(activity)
+            try {
+                refresh(activity)
+            } catch (e: Exception) {
+                Log.w(TAG, "Error en el sondeo de listas: ${e.message}")
+            }
             handler.postDelayed(this, 1_500)
         }
     }
 
-    /** Coloca el boton en la fila de controles si hay reproductor. */
-    private fun placeButton(activity: Activity) {
-        runCatching {
-            val root = activity.window?.decorView
-                ?.findViewById<ViewGroup>(android.R.id.content) ?: return
-            if (root.findViewWithTag<View>(BUTTON_TAG) != null) return
-            val playerView = findPlayerView(root) ?: return
-            val sibling = findControlButton(root, activity)
-            val row = sibling?.parent as? ViewGroup
-            val button = buildButton(activity, sibling)
-            if (row != null) {
-                // Al principio de la fila: al final queda fuera de la pantalla
-                // (la fila vive dentro de un HorizontalScrollView).
-                row.addView(button, 0, buttonParams(sibling, activity))
-            } else if (playerView is ViewGroup) {
-                val params = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    android.view.Gravity.TOP or android.view.Gravity.END,
-                ).apply {
-                    topMargin = dp(activity, 12)
-                    marginEnd = dp(activity, 12)
-                }
-                playerView.addView(button, params)
-            }
-        }.onFailure {
-            Log.w(TAG, "No se pudo anadir el boton de listas: ${it.message}")
+    /** Coloca (o refresca) el chip de la pantalla de contenido visible. */
+    private fun refresh(activity: Activity) {
+        val current = ResultScreen.find(activity) ?: return
+        val text = if (current.isPlaylist) "Listas" else "+ Lista"
+        ResultScreen.placeChip(activity, current, text) {
+            onChipClick(activity, current)
         }
     }
 
-    /** El boton con el mismo aspecto que sus hermanos de fila. */
-    private fun buildButton(activity: Activity, sibling: View?): Button = Button(activity).apply {
-        text = "Lista"
-        textSize = 11f
-        isAllCaps = false
-        setTextColor(0xFFFFFFFF.toInt())
-        val padding = dp(activity, 10)
-        setPadding(padding, dp(activity, 6), padding, dp(activity, 6))
-        val background = sibling?.background?.constantState?.newDrawable()?.mutate()
-        this.background = background ?: GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(activity, 18).toFloat()
-            setColor(0x33FFFFFF)
+    private fun onChipClick(activity: Activity, current: ResultScreen.Current) {
+        if (current.isPlaylist) {
+            val playlistId = current.playlistId
+            if (playlistId != null) showPlaylistMenu(activity, playlistId)
+            return
         }
-        tag = BUTTON_TAG
-        setOnClickListener {
-            val snapshot = PlayerSnapshot.capture(activity)
-            if (snapshot == null) {
-                toast(activity, "No hay nada reproduciendo que se pueda anadir")
+        addCurrentContent(activity, current)
+    }
+
+    // ---------------- añadir el contenido de la pantalla ----------------
+
+    /**
+     * Carga la ficha del contenido que se esta viendo y la ofrece para
+     * añadir: pelicula directa, serie con selector de episodios.
+     */
+    private fun addCurrentContent(activity: Activity, current: ResultScreen.Current) {
+        val progress = showProgress(activity, "Cargando el contenido...")
+        scope.launch {
+            val load = withContext(Dispatchers.IO) {
+                runCatching {
+                    // Con timeout: un provider colgado no puede dejar el
+                    // dialogo de progreso abierto para siempre.
+                    withTimeoutOrNull(LOAD_TIMEOUT_MS) {
+                        APIHolder.getApiFromNameNull(current.apiName)?.load(current.url)
+                    }
+                }.getOrNull()
+            }
+            safeDismiss(progress)
+            if (load == null) {
+                toast(activity, "No se pudo cargar la ficha de este contenido")
+                return@launch
+            }
+            val episodes = LoadConvert.episodesOf(load)
+            val title = load.name
+            if (episodes.isEmpty()) {
+                // Pelicula (o contenido sin episodios): se añade directamente.
+                val kind = ItemFactory.kindOf(load.type.name, title, null)
+                pickPlaylistThen(activity) { playlistId ->
+                    store.addItem(
+                        playlistId,
+                        ItemFactory.itemOf(
+                            title = title,
+                            site = load.apiName,
+                            siteUrl = current.url,
+                            kind = kind,
+                        ),
+                    )
+                    toastAdded(activity, playlistId, 1)
+                }
             } else {
-                showAddDialog(activity, snapshot)
+                showEpisodePicker(
+                    activity = activity,
+                    episodes = episodes,
+                    seriesTitle = title,
+                    onSelected = { selected ->
+                        pickPlaylistThen(activity) { playlistId ->
+                            addEpisodes(
+                                activity = activity,
+                                playlistId = playlistId,
+                                selected = selected,
+                                apiName = load.apiName,
+                                seriesTitle = title,
+                                tvType = load.type.name,
+                            )
+                        }
+                    },
+                )
             }
         }
-        setOnLongClickListener {
-            showManageDialog(activity)
+    }
+
+    /** Convierte episodios elegidos en items y los añade a la lista. */
+    private fun addEpisodes(
+        activity: Activity,
+        playlistId: String,
+        selected: List<EpisodeData>,
+        apiName: String,
+        seriesTitle: String,
+        tvType: String?,
+    ) {
+        val items = ItemFactory.itemsFromEpisodes(selected, apiName, seriesTitle, tvType)
+        for (item in items) store.addItem(playlistId, item)
+        toastAdded(activity, playlistId, items.size)
+    }
+
+    // ---------------- añadir buscando en todos los providers ----------------
+
+    /** Busqueda multi-provider desde el menu de una lista guardada. */
+    private fun showAddContentDialog(activity: Activity, playlist: Playlist) {
+        val queryField = EditText(activity).apply {
+            hint = "Pelicula, serie o anime..."
+            setSingleLine(true)
+        }
+        val results = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        var job: Job? = null
+        // El dialog se referencia desde la busqueda, pero se construye con el
+        // contenedor que la busqueda rellena: se declara antes como hueco.
+        var dialog: AlertDialog? = null
+
+        fun runSearch() {
+            val query = queryField.text?.toString()?.trim().orEmpty()
+            if (query.isEmpty()) return
+            job?.cancel()
+            results.removeAllViews()
+            results.addView(statusText(activity, "Buscando en todos los providers..."))
+            job = scope.launch {
+                val found = withContext(Dispatchers.IO) { searchAcrossProviders(query) }
+                results.removeAllViews()
+                if (found.isEmpty()) {
+                    results.addView(statusText(activity, "Sin resultados"))
+                    return@launch
+                }
+                for (hit in found.take(MAX_RESULTS)) {
+                    results.addView(
+                        smallButton(activity, "${hit.name}  (${hit.apiName})") {
+                            dialog?.dismiss()
+                            onSearchResultPicked(activity, playlist, hit)
+                        },
+                    )
+                }
+            }
+        }
+
+        val container = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        container.addView(queryField)
+        container.addView(smallButton(activity, "Buscar") { runSearch() })
+        container.addView(results)
+        val scroll = ScrollView(activity).apply { addView(container) }
+
+        dialog = AlertDialog.Builder(activity)
+            .setTitle("+ Anadir a \"${playlist.name}\"")
+            .setView(scroll)
+            .setNegativeButton("Cerrar", null)
+            .create()
+        dialog?.show()
+
+        queryField.setOnEditorActionListener { _, _, _ ->
+            runSearch()
             true
         }
     }
 
-    // ---------------- dialogos ----------------
+    /** Un resultado de busqueda con lo justo para ofrecerlo. */
+    private data class SearchHit(
+        val name: String,
+        val url: String,
+        val apiName: String,
+    )
 
-    /** Elegir a que lista anadir lo que suena (o crear una nueva). */
-    private fun showAddDialog(activity: Activity, snapshot: PlayerSnapshot.Snapshot) {
-        val playlists = store.list()
-        val labels = playlists.map { "${it.name} (${it.items.size})" }.toMutableList()
-        labels += "＋ Nueva lista..."
-        AlertDialog.Builder(activity)
-            .setTitle("Anadir a una lista")
-            .setMessage("Elemento: ${snapshot.title}")
-            .setItems(labels.toTypedArray()) { _, which ->
-                if (which < playlists.size) {
-                    addItem(activity, playlists[which].id, snapshot)
-                } else {
-                    askNewListName(activity, snapshot)
+    /** Busca en paralelo en todos los providers instalados (salvo este). */
+    private suspend fun searchAcrossProviders(query: String): List<SearchHit> =
+        coroutineScope {
+            val providers = runCatching {
+                // La lista de providers es atomica: se copia con su candado
+                // para iterar en paralelo sin condiciones de carrera.
+                APIHolder.allProviders.withLock { APIHolder.allProviders.toList() }
+            }.getOrDefault(emptyList())
+                .filter { it.name != SELF_NAME }
+            providers.map { provider ->
+                async {
+                    runCatching {
+                        withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
+                            provider.search(query)
+                        }
+                    }.getOrNull().orEmpty()
                 }
-            }
-            .setNegativeButton("Cancelar", null)
-            .show()
-    }
-
-    /** Anade el item a la lista, registrando la descarga si ya existe. */
-    private fun addItem(activity: Activity, playlistId: String, snapshot: PlayerSnapshot.Snapshot) {
-        var item = snapshot.toItem()
-        // Si el contenido ya esta descargado, se anota ahora: asi la lista
-        // lo prefiere sin depender de la coincidencia de titulo mas tarde.
-        PlaylistResolver.findDownload(item, DownloadFinder.list(context))?.let { download ->
-            item = item.copy(downloadId = download.id, downloadUri = download.uri)
-        }
-        store.addItem(playlistId, item)
-        val playlistName = store.get(playlistId)?.name ?: "lista"
-        toast(activity, "Anadido a $playlistName: ${item.title}")
-    }
-
-    /** Pide el nombre de una lista nueva y (opcionalmente) anade un item. */
-    private fun askNewListName(activity: Activity, snapshot: PlayerSnapshot.Snapshot?) {
-        val input = EditText(activity).apply {
-            hint = "Nombre de la lista"
-            setPadding(dp(activity, 20), dp(activity, 12), dp(activity, 20), dp(activity, 12))
-        }
-        AlertDialog.Builder(activity)
-            .setTitle("Nueva lista")
-            .setView(input)
-            .setPositiveButton("Crear") { _, _ ->
-                val name = input.text?.toString()?.trim().orEmpty()
-                if (name.isBlank()) return@setPositiveButton
-                val playlist = store.create(name)
-                if (snapshot != null) {
-                    addItem(activity, playlist.id, snapshot)
-                } else {
-                    toast(activity, "Lista creada: $name")
+            }.awaitAll().flatten()
+                .mapNotNull { response ->
+                    val url = response.url.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    SearchHit(
+                        name = response.name,
+                        url = url,
+                        apiName = response.apiName,
+                    )
                 }
-            }
-            .setNegativeButton("Cancelar", null)
-            .show()
-    }
-
-    /** Gestion: elegir lista (o crear una vacia). */
-    private fun showManageDialog(activity: Activity) {
-        val playlists = store.list()
-        val labels = playlists.map { "${it.name} (${it.items.size})" }.toMutableList()
-        labels += "＋ Nueva lista..."
-        labels += "Cerrar"
-        AlertDialog.Builder(activity)
-            .setTitle("Gestionar listas")
-            .setItems(labels.toTypedArray()) { _, which ->
-                when {
-                    which < playlists.size -> showPlaylistMenu(activity, playlists[which])
-                    which == playlists.size -> askNewListName(activity, null)
-                    else -> Unit
-                }
-            }
-            .show()
-    }
-
-    /** Menu de una lista: renombrar, borrar o tocar cada item. */
-    private fun showPlaylistMenu(activity: Activity, playlist: Playlist) {
-        val labels = mutableListOf("Renombrar", "Borrar lista")
-        labels += playlist.items.mapIndexed { index, item ->
-            "${index + 1}. ${item.title}"
         }
-        labels += "Volver"
+
+    /** Resultado elegido en la busqueda: pelicula directa o episodios. */
+    private fun onSearchResultPicked(
+        activity: Activity,
+        playlist: Playlist,
+        hit: SearchHit,
+    ) {
+        val progress = showProgress(activity, "Cargando ${hit.name}...")
+        scope.launch {
+            val load = withContext(Dispatchers.IO) {
+                runCatching {
+                    withTimeoutOrNull(LOAD_TIMEOUT_MS) {
+                        APIHolder.getApiFromNameNull(hit.apiName)?.load(hit.url)
+                    }
+                }.getOrNull()
+            }
+            safeDismiss(progress)
+            val episodes = LoadConvert.episodesOf(load)
+            if (load == null || episodes.isEmpty()) {
+                // Pelicula (o ficha no cargable): se añade como item unico.
+                val title = load?.name ?: hit.name
+                val kind = ItemFactory.kindOf(load?.type?.name, title, null)
+                store.addItem(
+                    playlist.id,
+                    ItemFactory.itemOf(
+                        title = title,
+                        site = hit.apiName,
+                        siteUrl = hit.url,
+                        kind = kind,
+                    ),
+                )
+                toastAdded(activity, playlist.id, 1)
+            } else {
+                showEpisodePicker(
+                    activity = activity,
+                    episodes = episodes,
+                    seriesTitle = load.name,
+                    onSelected = { selected ->
+                        addEpisodes(
+                            activity = activity,
+                            playlistId = playlist.id,
+                            selected = selected,
+                            apiName = hit.apiName,
+                            seriesTitle = load.name,
+                            tvType = load.type.name,
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    // ---------------- menus de la lista guardada ----------------
+
+    /** Menu de una lista guardada (desde su pantalla de detalle). */
+    private fun showPlaylistMenu(activity: Activity, playlistId: String) {
+        val playlist = store.get(playlistId)
+        if (playlist == null) {
+            toast(activity, "Esa lista ya no existe")
+            return
+        }
+        val options = listOf(
+            "+ Anadir contenido...",
+            "Renombrar",
+            "Borrar lista",
+            "Gestionar elementos...",
+        )
         AlertDialog.Builder(activity)
             .setTitle(playlist.name)
+            .setItems(options.toTypedArray()) { _, which ->
+                when (which) {
+                    0 -> showAddContentDialog(activity, playlist)
+                    1 -> askRename(activity, playlist)
+                    2 -> confirmDeletePlaylist(activity, playlist)
+                    3 -> showItemsMenu(activity, playlist)
+                }
+            }
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
+    /** Elementos de la lista: elegir uno para subir/bajar/borrar. */
+    private fun showItemsMenu(activity: Activity, playlist: Playlist) {
+        val labels = playlist.items.mapIndexed { index, item ->
+            "${index + 1}. ${item.title}"
+        }.toMutableList()
+        labels += "Volver"
+        AlertDialog.Builder(activity)
+            .setTitle("Elementos de \"${playlist.name}\"")
             .setItems(labels.toTypedArray()) { _, which ->
-                when {
-                    which == 0 -> askRename(activity, playlist)
-                    which == 1 -> confirmDeletePlaylist(activity, playlist)
-                    which < 2 + playlist.items.size ->
-                        showItemMenu(activity, playlist, playlist.items[which - 2], which - 2)
-                    else -> showManageDialog(activity)
+                if (which < playlist.items.size) {
+                    showItemMenu(activity, playlist, playlist.items[which], which)
+                } else {
+                    showPlaylistMenu(activity, playlist.id)
                 }
             }
             .show()
     }
 
-    /** Acciones sobre un item de la lista. */
     private fun showItemMenu(
         activity: Activity,
         playlist: Playlist,
@@ -283,7 +453,9 @@ class AddToPlaylistHook(
         labels += "Volver"
         AlertDialog.Builder(activity)
             .setTitle(item.title)
-            .setMessage("${item.kind.label}${item.site?.let { " · $it" } ?: ""}")
+            .setMessage(
+                item.kind.label + (item.site?.let { " · $it" } ?: ""),
+            )
             .setItems(labels.toTypedArray()) { _, which ->
                 when (labels[which]) {
                     "Subir" -> store.moveItem(playlist.id, item.id, -1)
@@ -294,8 +466,9 @@ class AddToPlaylistHook(
                     }
                     else -> Unit
                 }
-                if (labels[which] != "Volver") {
-                    showPlaylistMenu(activity, store.get(playlist.id) ?: playlist)
+                val refreshed = store.get(playlist.id)
+                if (refreshed != null && labels[which] != "Volver") {
+                    showItemsMenu(activity, refreshed)
                 }
             }
             .show()
@@ -311,9 +484,7 @@ class AddToPlaylistHook(
             .setView(input)
             .setPositiveButton("Guardar") { _, _ ->
                 val name = input.text?.toString()?.trim().orEmpty()
-                if (name.isNotBlank()) {
-                    store.rename(playlist.id, name)
-                }
+                if (name.isNotBlank()) store.rename(playlist.id, name)
             }
             .setNegativeButton("Cancelar", null)
             .show()
@@ -331,72 +502,141 @@ class AddToPlaylistHook(
             .show()
     }
 
-    // ---------------- utilidades de vistas ----------------
+    // ---------------- dialogos comunes ----------------
 
-    /** Boton de la fila de controles (Fuente, Bloquear...). */
-    private fun findControlButton(root: ViewGroup, activity: Activity): View? {
-        for (name in listOf("playerSourcesBtt", "playerLock", "playerSkipEpisode", "playerSpeedBtt")) {
-            val view = findById(root, activity, name)
-            if (view != null) return view
+    /**
+     * Selector de episodios con casillas (en el orden de la serie). Los
+     * elegidos se entregan a [onSelected] en ese mismo orden.
+     */
+    private fun showEpisodePicker(
+        activity: Activity,
+        episodes: List<EpisodeData>,
+        seriesTitle: String,
+        onSelected: (List<EpisodeData>) -> Unit,
+    ) {
+        val usable = episodes.filter { it.data.isNotBlank() }
+        if (usable.isEmpty()) {
+            toast(activity, "Esta serie no tiene episodios utilizables")
+            return
         }
-        return findViewWithText(root, listOf("fuente", "source", "bloquear", "lock", "redimensionar"))
-    }
-
-    private fun findById(root: ViewGroup, activity: Activity, name: String): View? {
-        val id = activity.resources.getIdentifier(name, "id", activity.packageName)
-        if (id == 0) return null
-        return root.findViewById<View>(id)
-    }
-
-    private fun findViewWithText(root: ViewGroup, texts: List<String>): View? {
-        val queue = ArrayDeque<View>()
-        queue.add(root)
-        while (queue.isNotEmpty()) {
-            val view = queue.removeFirst()
-            if (view is android.widget.TextView) {
-                val text = view.text?.toString()?.trim()?.lowercase().orEmpty()
-                if (text.isNotEmpty() && texts.any { it == text }) return view
-            }
-            if (view is ViewGroup) {
-                for (index in 0 until view.childCount) queue.add(view.getChildAt(index))
+        val capped = usable.take(MAX_EPISODES)
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val boxes = capped.mapIndexed { index, episode ->
+            val label = "T${episode.season ?: 1}E${episode.episode ?: index + 1}" +
+                (episode.name?.takeIf { it.isNotBlank() }?.let { " — $it" } ?: "")
+            CheckBox(activity).apply {
+                text = label
+                textSize = 12f
+                list.addView(this)
             }
         }
-        return null
-    }
-
-    private fun findPlayerView(root: ViewGroup): View? {
-        val queue = ArrayDeque<View>()
-        queue.add(root)
-        var fallback: View? = null
-        while (queue.isNotEmpty()) {
-            val view = queue.removeFirst()
-            if (view.javaClass.name == "androidx.media3.ui.PlayerView") return view
-            if (view.javaClass.name.endsWith("PlayerView") && fallback == null) fallback = view
-            if (view is ViewGroup) {
-                for (index in 0 until view.childCount) queue.add(view.getChildAt(index))
-            }
+        val topRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(smallButton(activity, "Seleccionar todo") { boxes.forEach { it.isChecked = true } })
+            addView(smallButton(activity, "Ninguno") { boxes.forEach { it.isChecked = false } })
         }
-        return fallback
-    }
-
-    private fun buttonParams(sibling: View?, activity: Activity): ViewGroup.LayoutParams {
-        val params = sibling?.layoutParams?.let { ViewGroup.LayoutParams(it) }
-            ?: ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
+        val container = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        container.addView(topRow)
+        if (usable.size > capped.size) {
+            container.addView(
+                statusText(activity, "Solo los primeros $MAX_EPISODES episodios"),
             )
-        val margin = dp(activity, 4)
-        (params as? ViewGroup.MarginLayoutParams)?.let {
-            it.marginStart = margin
-            it.marginEnd = margin
         }
-        return params
+        container.addView(list)
+        AlertDialog.Builder(activity)
+            .setTitle("Episodios de $seriesTitle")
+            .setView(ScrollView(activity).apply { addView(container) })
+            .setPositiveButton("Siguiente") { _, _ ->
+                val selected = boxes.mapIndexedNotNull { index, box ->
+                    if (box.isChecked) capped[index] else null
+                }
+                if (selected.isEmpty()) {
+                    toast(activity, "No se eligio ningun episodio")
+                } else {
+                    onSelected(selected)
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
     }
 
-    private fun dp(context: Context, value: Int): Int =
-        (value * context.resources.displayMetrics.density).toInt()
+    /** Elige lista destino (o crea una nueva) y ejecuta [onChosen]. */
+    private fun pickPlaylistThen(activity: Activity, onChosen: (String) -> Unit) {
+        val playlists = store.list()
+        val labels = playlists.map { "${it.name} (${it.items.size})" }.toMutableList()
+        labels += "+ Nueva lista..."
+        AlertDialog.Builder(activity)
+            .setTitle("¿A que lista anadir?")
+            .setItems(labels.toTypedArray()) { _, which ->
+                if (which < playlists.size) {
+                    onChosen(playlists[which].id)
+                } else {
+                    askNewListName(activity) { playlist -> onChosen(playlist.id) }
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    /** Pide el nombre de una lista nueva e informa de la lista creada. */
+    private fun askNewListName(activity: Activity, onCreated: (Playlist) -> Unit) {
+        val input = EditText(activity).apply {
+            hint = "Nombre de la lista"
+            setPadding(dp(activity, 20), dp(activity, 12), dp(activity, 20), dp(activity, 12))
+        }
+        AlertDialog.Builder(activity)
+            .setTitle("Nueva lista")
+            .setView(input)
+            .setPositiveButton("Crear") { _, _ ->
+                val name = input.text?.toString()?.trim().orEmpty()
+                if (name.isNotBlank()) onCreated(store.create(name))
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun showProgress(activity: Activity, message: String): AlertDialog =
+        AlertDialog.Builder(activity)
+            .setMessage(message)
+            .setCancelable(false)
+            .create()
+            .also { it.show() }
+
+    /**
+     * Cierra un dialogo sin morir en el intento: la operacion puede
+     * terminar cuando la activity ya se destruyo (WindowLeaked/BadToken).
+     */
+    private fun safeDismiss(dialog: AlertDialog) {
+        runCatching {
+            if (dialog.isShowing) dialog.dismiss()
+        }
+    }
+
+    private fun smallButton(context: Context, text: String, action: () -> Unit): Button =
+        Button(context).apply {
+            this.text = text
+            textSize = 12f
+            isAllCaps = false
+            setOnClickListener { action() }
+        }
+
+    private fun statusText(context: Context, text: String): TextView =
+        TextView(context).apply {
+            this.text = text
+            textSize = 13f
+            setPadding(dp(context, 4), dp(context, 8), dp(context, 4), dp(context, 8))
+        }
+
+    private fun toastAdded(activity: Activity, playlistId: String, count: Int) {
+        val name = store.get(playlistId)?.name ?: "lista"
+        val what = if (count == 1) "1 elemento" else "$count elementos"
+        toast(activity, "Anadido a $name: $what")
+    }
 
     private fun toast(activity: Activity, message: String) {
         Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
     }
+
+    private fun dp(context: Context, value: Int): Int =
+        (value * context.resources.displayMetrics.density).toInt()
 }

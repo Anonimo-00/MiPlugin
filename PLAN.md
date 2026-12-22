@@ -12,9 +12,14 @@
 >   desconecto de adb a mitad de la sesion; la secuencia corregida si esta
 >   verificada contra la TV real por SOAP desde la PC: la TV llego a
 >   PLAYING reproduciendo desde el servidor HTTP del movil).
-> - **Fase 2 (PlaylistsPlugin): COMPLETADO** — modulo nuevo que compila y
->   pasa sus tests (cadena de resolucion, persistencia JSON). Pendiente la
->   prueba en el movil real (mismo motivo).
+> - **Fase 2 (PlaylistsPlugin): COMPLETADO + REDISEÑADO (v93)** — modulo
+>   nuevo que compila y pasa sus tests (cadena de resolucion, persistencia
+>   JSON). Tras el feedback del usuario, la UI se movio FUERA del
+>   reproductor: chip "+ Lista"/"Listas" en las pantallas de contenido,
+>   selector de episodios con casillas, busqueda multi-provider dentro de
+>   cada lista y gestion completa desde el menu. Se elimino el flujo con
+>   bug ("no hay nada reproduciendo" en descargadas: leia campos del
+>   objeto equivocado). Pendiente la prueba en el movil real.
 > - **Fase 3 (publicacion incremental): COMPLETADO** — `merge-manifest.mjs`
 >   nuevo, `changed-modules.mjs --status`, `validate-build.mjs` con
 >   versiones por historial, `validar-local.ps1` selectivo (+`-Full`),
