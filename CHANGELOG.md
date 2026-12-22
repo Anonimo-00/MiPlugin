@@ -6,6 +6,28 @@ workflow de publicación (no se edita a mano).
 
 ---
 
+## 2026-12-22 (quinta entrega) — Voe resuelto en el navegador y pausa en toda la UI de DLNA (v96)
+
+### Añadido
+
+- **SoloLatino resuelve Voe por su cuenta**: `voe.sx` redirige a dominios
+  espejo rotatorios protegidos con Altcha (CAPTCHA de proof of work); el
+  extractor de CloudStream usa OkHttp y se rinde ante "Confirm you're human"
+  (por eso los items de SoloLatino acababan en "enlaces no encontrados").
+  Ahora el reproductor se abre en el WebView real —cuyo JavaScript resuelve
+  Altcha solo y envia el formulario—, se espera la pagina final y se
+  descifra la fuente con la misma receta del extractor
+  (`script[type=application/json]`: rot13, patrones, base64, desplazamiento
+  de caracteres, reves y base64 otra vez), entregando el HLS o el MP4
+  directo.
+- **DLNA: el movil se pausa en toda la UI de DLNA** (no solo en el dialog de
+  sesion de v95): al pulsar el boton se congela y se reanuda "como si nada"
+  al cerrar los dialogos (televisores, "no encontrado", IP manual,
+  descargas, envio y fallo). Si el cast tiene exito, la sesion toma el
+  control y el movil queda como gemelo muteado.
+
+---
+
 ## 2026-12-22 (cuarta entrega) — DLNA tolerante a transportes atascados (v95)
 
 ### Corregido

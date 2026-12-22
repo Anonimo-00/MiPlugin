@@ -1,5 +1,6 @@
 package com.anonimo00.sololatino
 
+import android.util.Base64
 import android.webkit.CookieManager
 import com.anonimo00.shared.PackedPlayer
 import com.lagradost.cloudstream3.utils.getAndUnpack
@@ -8,6 +9,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import org.jsoup.Jsoup
 import java.net.URI
 
 /**
@@ -68,6 +71,9 @@ internal object SoloLatinoStream {
     suspend fun resolve(name: String, playerUrl: String, referer: String?): List<SoloLatinoLink> {
         SoloLatinoWeb.interceptedStream = null
         SoloLatinoWeb.interceptedHeaders = emptyMap()
+        // Voe tiene camino propio: su reto Altcha solo lo pasa un navegador
+        // real (ver resolveVoe).
+        if (isVoe(name, playerUrl)) return resolveVoe(name, playerUrl, referer)
         val headers = referer?.let { mapOf("Referer" to it) } ?: emptyMap()
         if (!SoloLatinoWeb.loadOnce(playerUrl, headers, LOAD_TIMEOUT_MS)) {
             android.util.Log.w(
@@ -137,6 +143,127 @@ internal object SoloLatinoStream {
         )
         return emptyList()
     }
+
+    /**
+     * Tiempo que se espera a que el reto Altcha de Voe se resuelva y el
+     * reproductor publique sus fuentes (la cadena de redirecciones + el
+     * proof of work tarda unos segundos).
+     */
+    private const val VOE_WAIT_MS = 35_000L
+
+    /** Origen cuyo referer espera el CDN de Voe para el stream. */
+    private const val VOE_HOME = "https://voe.sx/"
+
+    private fun isVoe(name: String, url: String): Boolean =
+        name.contains("voe", ignoreCase = true) || url.contains("voe.sx", ignoreCase = true)
+
+    /**
+     * Resuelve un reproductor Voe (`voe.sx/e/...`).
+     *
+     * Voe redirige a un dominio espejo rotatorio y lo protege con Altcha
+     * (CAPTCHA de proof of work): el extractor de CloudStream usa OkHttp y
+     * no pasa el reto (llega a la pagina "Confirm you're human" y se rinde).
+     * Dentro del WebView real el propio JavaScript de Altcha resuelve la
+     * prueba y envia el formulario, y se llega a la pagina final que lleva
+     * la fuente cifrada en `script[type=application/json]`: se carga aqui,
+     * se espera y se descifra con la misma receta del extractor de
+     * CloudStream.
+     */
+    private suspend fun resolveVoe(
+        name: String,
+        playerUrl: String,
+        referer: String?,
+    ): List<SoloLatinoLink> {
+        val headers = referer?.let { mapOf("Referer" to it) } ?: emptyMap()
+        if (!SoloLatinoWeb.loadOnce(playerUrl, headers, LOAD_TIMEOUT_MS)) {
+            android.util.Log.w(SoloLatinoWeb.TAG, "No se pudo cargar el reproductor Voe $playerUrl")
+            return emptyList()
+        }
+        val deadline = System.currentTimeMillis() + VOE_WAIT_MS
+        while (System.currentTimeMillis() < deadline) {
+            // El reproductor tambien puede publicar la playlist por JS.
+            val intercepted = SoloLatinoWeb.interceptedStream
+            if (!intercepted.isNullOrBlank()) {
+                return keepWorking(
+                    listOf(interceptedLink(name, intercepted, SoloLatinoWeb.pageUrl())),
+                )
+            }
+            val encrypted = voePayload(SoloLatinoWeb.currentDom())
+            if (encrypted != null) {
+                val links = decryptVoe(name, encrypted)
+                if (links.isNotEmpty()) {
+                    android.util.Log.d(SoloLatinoWeb.TAG, "Voe resuelto en el navegador ($name)")
+                    return keepWorking(links)
+                }
+            }
+            delay(600L)
+        }
+        android.util.Log.w(
+            SoloLatinoWeb.TAG,
+            "El reto de Voe no dejo fuentes utilizables: $playerUrl",
+        )
+        return emptyList()
+    }
+
+    /**
+     * Contenido cifrado del `script[type=application/json]` de Voe: la
+     * pagina lo guarda como `["<datos>"]`.
+     */
+    private fun voePayload(dom: String): String? {
+        if (dom.isBlank()) return null
+        val data = runCatching {
+            Jsoup.parse(dom).selectFirst("script[type=application/json]")
+                ?.data()?.trim().orEmpty()
+        }.getOrNull().orEmpty()
+        if (!data.contains("[\"")) return null
+        return data.substringAfter("[\"").substringBeforeLast("\"]")
+            .takeIf { it.isNotBlank() }
+    }
+
+    /** Patrones que separan las partes del payload en la receta rot13. */
+    private val VOE_PATTERNS = listOf("@$", "^^", "~@", "%?", "*~", "!!", "#&")
+
+    /**
+     * Descifra el payload de Voe con la misma receta que el extractor de
+     * CloudStream: rot13, sustitucion de patrones, base64, desplazamiento
+     * de caracteres (-3), reves y base64 otra vez. El resultado es un JSON
+     * con `source` (HLS) o `direct_access_url` (MP4).
+     */
+    private fun decryptVoe(name: String, encrypted: String): List<SoloLatinoLink> {
+        val decoded = runCatching {
+            val rot = encrypted.map { c ->
+                when {
+                    c in 'A'..'Z' -> ((c - 'A' + 13) % 26 + 'A'.code).toChar()
+                    c in 'a'..'z' -> ((c - 'a' + 13) % 26 + 'a'.code).toChar()
+                    else -> c
+                }
+            }.joinToString("")
+            val patterned = VOE_PATTERNS.fold(rot) { acc, pattern -> acc.replace(pattern, "_") }
+            val first = Base64.decode(patterned.replace("_", ""), Base64.DEFAULT)
+            val shifted = ByteArray(first.size) { i -> (first[i].toInt() - 3).toByte() }
+            val second = Base64.decode(
+                String(shifted.reversedArray(), Charsets.US_ASCII),
+                Base64.DEFAULT,
+            )
+            JSONObject(String(second, Charsets.UTF_8))
+        }.getOrNull() ?: return emptyList()
+        val headers = voeHeaders()
+        val links = mutableListOf<SoloLatinoLink>()
+        decoded.optString("source").takeIf { it.isNotBlank() }?.let {
+            links += SoloLatinoLink(name, it, SoloLatinoKind.HLS, referer = VOE_HOME, headers = headers)
+        }
+        decoded.optString("direct_access_url").takeIf { it.isNotBlank() }?.let {
+            links += SoloLatinoLink(name, it, SoloLatinoKind.MP4, referer = VOE_HOME, headers = headers)
+        }
+        return links
+    }
+
+    /** Cabeceras que el CDN de Voe espera para el stream. */
+    private fun voeHeaders(): Map<String, String> = mapOf(
+        "Referer" to VOE_HOME,
+        "Origin" to VOE_HOME,
+        "User-Agent" to SoloLatinoWeb.browserUserAgent(),
+    )
 
     /** true si la URL pertenece a un player SPA VidHigh. */
     private fun isVidHigh(url: String): Boolean {

@@ -356,7 +356,9 @@ internal object SoloLatinoPlayer {
         // Vidhide y Streamwish se abren en el navegador: a veces dejan un HLS
         // directo en el DOM. Si no sacan nada, se dejan como EMBED para que
         // CloudStream los resuelva con su extractor.
-        for (server in servers.filter { isVidhide(it.name) || isStreamwish(it.name) }) {
+        for (server in servers.filter {
+            isVidhide(it.name) || isStreamwish(it.name) || isVoe(it.name)
+        }) {
             // Con un enlace directo ya no hace falta abrir mas reproductores en
             // el navegador (cada uno puede tardar decenas de segundos): los
             // demas se dejan como EMBED por si el directo falla.
@@ -379,10 +381,11 @@ internal object SoloLatinoPlayer {
                 )
             }
         }
-        // El resto (Voe...) se deja como EMBED, con el dominio que conocen
-        // los extractores de CloudStream.
+        // El resto (Filemoon, Dood...) se deja como EMBED, con el dominio que
+        // conocen los extractores de CloudStream. Voe ya se intento en el
+        // navegador arriba: si no dio enlace directo, su EMBED ya se anadio.
         for (server in servers) {
-            if (isVidhide(server.name) || isStreamwish(server.name)) continue
+            if (isVidhide(server.name) || isStreamwish(server.name) || isVoe(server.name)) continue
             val embedUrl = Embed69.fixHost(server.url)
             links.putIfAbsent(
                 "embed:$embedUrl",
@@ -898,6 +901,15 @@ internal object SoloLatinoPlayer {
     /** true si el reproductor es Streamwish. */
     private fun isStreamwish(name: String): Boolean =
         name.lowercase().contains("streamwish")
+
+    /**
+     * true si el reproductor es Voe. Se resuelve en el navegador: su reto
+     * Altcha (proof of work) solo lo pasa un navegador real — el extractor
+     * de CloudStream con OkHttp llega a la pagina "Confirm you're human" y
+     * se rinde.
+     */
+    private fun isVoe(name: String): Boolean =
+        name.lowercase().contains("voe")
 
     /** Orden de preferencia de los reproductores externos. */
     private fun providerPriority(name: String): Int {
