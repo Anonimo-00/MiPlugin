@@ -329,8 +329,19 @@ object UpnpDescriptor {
         )
     }
 
-    /** true si [candidate] contesta a una orden SOAP con un sobre SOAP. */
+    /**
+     * true si [candidate] es un AVTransport de verdad: se le manda un
+     * GetTransportInfo completo y solo se acepta si contesta con su respuesta
+     * correcta (GetTransportInfoResponse). Aceptar "cualquier sobre SOAP" o
+     * "cualquier UPnPError" falla: los televisores exponen varios endpoints
+     * SOAP (AVTransport, RenderingControl, DIAL...) y los que no son
+     * AVTransport contestan un error que impide reproducir. GetTransportInfo
+     * es de solo lectura y siempre responde, asi que es la prueba generica
+     * (vale para cualquier televisor UPnP/DLNA, no solo Samsung).
+     */
     private fun isSoapEndpoint(candidate: String): Boolean {
+        // GetTransportInfo con InstanceID: prueba fiable de AVTransport real.
+        val payload = """<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:GetTransportInfo xmlns:u="$AV_TRANSPORT"><InstanceID>0</InstanceID></u:GetTransportInfo></s:Body></s:Envelope>""".toByteArray(Charsets.UTF_8)
         return runCatching {
             val connection = (URL(candidate).openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -345,17 +356,20 @@ object UpnpDescriptor {
                 setRequestProperty("User-Agent", SAMSUNG_AGENT)
             }
             try {
-                connection.outputStream.use { it.write(ByteArray(0)) }
+                // Longitud fija: algunos televisores descartan el SOAP en
+                // trozos (chunked) y ni contestan al sondeo.
+                connection.setFixedLengthStreamingMode(payload.size)
+                connection.outputStream.use { it.write(payload) }
                 val code = connection.responseCode
                 if (code == 404 || code == 405 || code == 501) return@runCatching false
                 val body = runCatching {
                     (if (code in 200..299) connection.inputStream else connection.errorStream)
                         ?.readBytes()?.toString(Charsets.UTF_8).orEmpty()
                 }.getOrDefault("")
-                // Un servicio SOAP de verdad contesta con un sobre SOAP
-                // (o con un error UPnP dentro de un sobre SOAP).
-                body.contains("Envelope", ignoreCase = true) ||
-                    body.contains("UPnPError", ignoreCase = true)
+                // Solo un AVTransport de verdad contesta GetTransportInfoResponse.
+                // Los endpoints que no son AVTransport (DIAL, RenderingControl,
+                // u otros) contestan un UPnPError: hay que descartarlos.
+                body.contains("GetTransportInfoResponse", ignoreCase = true)
             } finally {
                 connection.disconnect()
             }

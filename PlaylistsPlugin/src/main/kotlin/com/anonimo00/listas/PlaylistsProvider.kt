@@ -51,6 +51,10 @@ class PlaylistsProvider(
 
     override var name = "Mis Listas"
     override var lang = "es"
+
+    // Base http ficticia (ver PlaylistUrls.BASE): evita que fixUrl() deforme
+    // las urls de las listas y hace que getApiFromUrlNull nos identifique.
+    override var mainUrl = PlaylistUrls.BASE
     override val hasMainPage = true
     /** La busqueda es local (preferencias): responde al instante. */
     override val hasQuickSearch = true
@@ -80,6 +84,8 @@ class PlaylistsProvider(
     override suspend fun load(url: String): LoadResponse? {
         val playlistId = PlaylistUrls.playlistId(url) ?: return null
         val playlist = store.get(playlistId) ?: return null
+        // Portada y fondo de la lista: los del primer item que tenga imagen.
+        val poster = playlist.items.firstOrNull { !it.posterUrl.isNullOrBlank() }?.posterUrl
         val episodes = playlist.items.mapIndexed { index, item ->
             newEpisode(
                 url = PlaylistUrls.itemUrl(playlist.id, item.id),
@@ -90,6 +96,7 @@ class PlaylistsProvider(
                     // El numero dentro de la lista es el que da el orden de
                     // reproduccion (y el "siguiente episodio" de la app).
                     episode = index + 1
+                    posterUrl = item.posterUrl
                     description = buildString {
                         append(item.kind.label)
                         if (!item.site.isNullOrBlank()) append(" · ${item.site}")
@@ -103,8 +110,10 @@ class PlaylistsProvider(
             type = TvType.TvSeries,
             episodes = episodes,
         ) {
-            plot = "Lista de reproduccion con ${playlist.items.size} " +
-                "elementos en orden"
+            plot = playlist.description?.takeIf { it.isNotBlank() }
+                ?: "Lista de reproduccion con ${playlist.items.size} elementos en orden"
+            posterUrl = poster
+            backgroundPosterUrl = poster
         }
     }
 
@@ -195,14 +204,17 @@ class PlaylistsProvider(
         return name.contains(clean, ignoreCase = true)
     }
 
-    private fun searchResponseOf(playlist: Playlist): SearchResponse =
-        newTvSeriesSearchResponse(
+    private fun searchResponseOf(playlist: Playlist): SearchResponse {
+        // La lista se muestra con la portada de su primer item que tenga.
+        val poster = playlist.items.firstOrNull { !it.posterUrl.isNullOrBlank() }?.posterUrl
+        return newTvSeriesSearchResponse(
             name = playlist.name,
             url = PlaylistUrls.playlistUrl(playlist.id),
             type = TvType.TvSeries,
             // Las urls propias no se pueden "arreglar" contra mainUrl.
             fix = false,
-        )
+        ).apply { posterUrl = poster }
+    }
 
     /** true si la uri se puede abrir para leer (content:// o file://). */
     private fun uriReadable(uri: String): Boolean = runCatching {

@@ -50,6 +50,11 @@ class PlaylistStore(context: Context) {
         playlist.copy(name = name.trim().ifBlank { playlist.name })
     }
 
+    /** Cambia la descripcion (personalizacion); vaciarla la deja en null. */
+    fun setDescription(id: String, description: String) = mutate(id) { playlist ->
+        playlist.copy(description = description.trim().ifBlank { null })
+    }
+
     fun delete(id: String) = synchronized(lock) {
         write(read().filterNot { it.id == id })
     }

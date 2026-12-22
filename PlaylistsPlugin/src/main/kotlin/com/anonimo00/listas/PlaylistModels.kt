@@ -17,10 +17,10 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties
  *  3. por una **url directa** guardada (`directUrl`), ultimo recurso (los
  *     enlaces de los sitios suelen caducar).
  *
- * Las URLs de la lista usan el esquema propio `listas://`:
+ * Las URLs de las listas usan una base `http` ficticia (ver [PlaylistUrls.BASE]):
  *
- *  - `listas://playlist/<id>` abre la lista como una serie sintetica;
- *  - `listas://item/<listaId>/<itemId>` es la "data" de cada episodio
+ *  - `<base>/playlist/<id>` abre la lista como una serie sintetica;
+ *  - `<base>/item/<listaId>/<itemId>` es la "data" de cada episodio
  *     sintetico (lo que recibe `loadLinks`).
  */
 enum class ItemKind(val label: String) {
@@ -50,6 +50,8 @@ data class PlaylistItem(
     val downloadId: Int? = null,
     /** Uri (content:// o file://) de la descarga, si se conocia. */
     val downloadUri: String? = null,
+    /** Portada del contenido, si se conocia al anadirlo (la usa la lista). */
+    val posterUrl: String? = null,
 )
 
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -58,6 +60,8 @@ data class Playlist(
     val name: String,
     val createdAt: Long,
     val items: List<PlaylistItem> = emptyList(),
+    /** Descripcion opcional (personalizacion): se muestra como plot. */
+    val description: String? = null,
 )
 
 /** Formato del fichero JSON guardado en las preferencias. */
@@ -67,11 +71,20 @@ data class PlaylistFile(
     val playlists: List<Playlist> = emptyList(),
 )
 
-/** Construye y analiza las urls propias del esquema `listas://`. */
+/**
+ * Construye y analiza las urls de las listas.
+ *
+ * La base es `http` a proposito y ficticia: estas urls son identificadores,
+ * no se descargan nunca. El `fixUrl()` de CloudStream solo deja pasar
+ * intactas las urls que empiezan por "http"; con otro esquema (antes era
+ * `listas://`) le antepone el `mainUrl` y la url llega deformada a `load()`,
+ * que deja de reconocerla — era la causa del "Error loading" al abrir una
+ * lista. El dominio `.invalid` esta reservado (RFC 2606) y nunca resuelve.
+ */
 object PlaylistUrls {
-    const val SCHEME = "listas"
-    private const val PLAYLIST_PREFIX = "$SCHEME://playlist/"
-    private const val ITEM_PREFIX = "$SCHEME://item/"
+    const val BASE = "http://listas.invalid"
+    private const val PLAYLIST_PREFIX = "$BASE/playlist/"
+    private const val ITEM_PREFIX = "$BASE/item/"
 
     fun playlistUrl(id: String): String = "$PLAYLIST_PREFIX$id"
 

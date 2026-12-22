@@ -35,6 +35,8 @@ class PlaylistsPlugin : Plugin() {
         Log.i("MisListas", "Plugin de listas cargado")
         val store = PlaylistStore(app)
         registerMainAPI(PlaylistsProvider(app, store))
+        // Boton de ajustes del plugin: gestor dedicado de todas las listas.
+        openSettings = { ctx -> ListManager.show(ctx, store) }
         hook = AddToPlaylistHook(app, store).also { it.start() }
     }
 
@@ -45,5 +47,6 @@ class PlaylistsPlugin : Plugin() {
     private fun detach() {
         hook?.stop()
         hook = null
+        openSettings = null
     }
 }
