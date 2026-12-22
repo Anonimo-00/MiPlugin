@@ -35,6 +35,7 @@ import com.anonimo00.dlnacaster.upnp.UpnpDevice
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -152,7 +153,7 @@ class DlnaUi(private val applicationContext: Context) {
                 .setTitle("El televisor no ha aceptado la orden")
                 .setMessage(result.message)
                 .setPositiveButton("Cerrar", null)
-                .show()
+                .showUiDialog(activity)
         }.onFailure {
             Toast.makeText(activity, result.message, Toast.LENGTH_LONG).show()
         }
@@ -429,12 +430,16 @@ class DlnaUi(private val applicationContext: Context) {
             if (session != null && current != null) {
                 showControlDialog(current)
             } else {
+                // El movil se congela mientras la UI de DLNA esta abierta
+                // (pedido del usuario): se reanuda al cerrar los dialogos.
+                pausePhoneForUi(activity)
                 mode = Mode.PLAY_CURRENT
                 showDevicePicker(activity)
             }
         }
         // Pulsacion larga: elegir uno de los videos descargados.
         setOnLongClickListener {
+            pausePhoneForUi(activity)
             mode = Mode.PICK_DOWNLOAD
             showDevicePicker(activity)
             true
@@ -483,7 +488,7 @@ class DlnaUi(private val applicationContext: Context) {
         val progress = AlertDialog.Builder(activity)
             .setMessage("Buscando televisores DLNA en la red...")
             .setCancelable(false)
-            .create()
+            .createUiDialog(activity)
         progress.show()
 
         scope.launch {
@@ -619,7 +624,7 @@ class DlnaUi(private val applicationContext: Context) {
             .setPositiveButton("Buscar otra vez") { _, _ -> showDevicePicker(activity) }
             .setNeutralButton("Introducir IP") { _, _ -> askForIp(activity) }
             .setNegativeButton("Cerrar", null)
-            .show()
+            .showUiDialog(activity)
     }
 
     /** Pide la IP del televisor y lo busca directamente. */
@@ -644,7 +649,7 @@ class DlnaUi(private val applicationContext: Context) {
                 searchByIp(activity, ip)
             }
             .setNegativeButton("Cancelar", null)
-            .show()
+            .showUiDialog(activity)
     }
 
     /** Busca un televisor por IP (SSDP directo y descriptor por HTTP). */
@@ -653,7 +658,7 @@ class DlnaUi(private val applicationContext: Context) {
         val progress = AlertDialog.Builder(activity)
             .setMessage("Buscando en $ip...")
             .setCancelable(false)
-            .create()
+            .createUiDialog(activity)
         progress.show()
         scope.launch {
             val device = withContext(Dispatchers.IO) {
@@ -694,7 +699,7 @@ class DlnaUi(private val applicationContext: Context) {
                 }
             }
             .setNegativeButton("Cancelar", null)
-            .show()
+            .showUiDialog(activity)
     }
 
     /** Manda al televisor lo que se esta reproduciendo ahora. */
@@ -711,7 +716,7 @@ class DlnaUi(private val applicationContext: Context) {
                     pickDownloadedFile(activity, device)
                 }
                 .setNegativeButton("Cerrar", null)
-                .show()
+                .showUiDialog(activity)
             return
         }
         cast(activity, device, source, follow = true)
@@ -730,16 +735,28 @@ class DlnaUi(private val applicationContext: Context) {
         follow: Boolean,
     ) {
         val context = applicationContext
+        // Mientras se envia, el movil se queda congelado (pausa de UI): si
+        // no se crea sesion, el dialog que se cierra despues lo reanuda.
+        casting = true
+        pausePhoneForUi(activity)
         val progress = AlertDialog.Builder(activity)
             .setMessage("Transmitiendo a ${device.friendlyName}...")
             .setCancelable(false)
-            .create()
+            .createUiDialog(activity)
         progress.show()
         scope.launch {
-            val result = withContext(Dispatchers.IO) { send(context, device, source) }
+            val result = try {
+                withContext(Dispatchers.IO) { send(context, device, source) }
+            } finally {
+                casting = false
+            }
             progress.dismiss()
             showSendResult(activity, result)
             if (result.ok) {
+                // El movil pasa a ser el gemelo muteado: de aqui decide la
+                // sincronizacion, no la pausa de UI.
+                pausedForUi = false
+                pausedWasPlaying = false
                 startOrRefreshSession(
                     activity = activity,
                     device = device,
@@ -873,13 +890,20 @@ class DlnaUi(private val applicationContext: Context) {
     /** Opcion secundaria: enviar un video ya descargado. */
     private fun pickDownloadedFile(activity: Activity, device: UpnpDevice) {
         val context = applicationContext
+        // Entre la lista de televisores y la de videos hay una pausa (se lee
+        // el catalogo en segundo plano): se cuenta como UI abierta para que
+        // el movil no se reanime en medio.
+        openUiDialogs++
         scope.launch {
-            val downloads = withContext(Dispatchers.IO) { DownloadLibrary.list(context) }
+            val downloads = runCatching {
+                withContext(Dispatchers.IO) { DownloadLibrary.list(context) }
+            }.getOrNull().orEmpty()
             if (downloads.isEmpty()) {
                 AlertDialog.Builder(activity)
                     .setTitle("No hay descargas")
                     .setMessage("No se ha encontrado ningun video descargado en el telefono.")
                     .setPositiveButton("Cerrar", null)
+                    .setOnDismissListener { closeUiDialog(activity) }
                     .show()
                 return@launch
             }
@@ -913,7 +937,93 @@ class DlnaUi(private val applicationContext: Context) {
                     )
                 }
                 .setNegativeButton("Cancelar", null)
+                .setOnDismissListener { closeUiDialog(activity) }
                 .show()
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Pausa del movil mientras la UI de DLNA esta abierta (pedido del
+    // usuario): el video se congela al pulsar el boton y se reanuda "como
+    // si nada" al cerrar los dialogos. Si entretanto se creo una sesion
+    // (cast con exito), el movil pasa a ser el gemelo muteado y la
+    // sincronizacion decide su estado.
+    // ------------------------------------------------------------------
+
+    private var pausedForUi = false
+    private var pausedWasPlaying = false
+
+    /** Dialogos de la UI de DLNA abiertos a la vez (evita reanudar entre uno y otro). */
+    private var openUiDialogs = 0
+
+    /** true mientras hay un envio en curso (cast): no reanudar entre medio. */
+    private var casting = false
+
+    /** Reanudacion pendiente; se cancela si se abre otro dialog de la UI. */
+    private var resumeJob: Job? = null
+
+    /** Pausa el movil (una sola vez) mientras la UI de DLNA esta abierta. */
+    private fun pausePhoneForUi(activity: Activity) {
+        if (pausedForUi) return
+        val playing = runCatching { PlayerBridge.playerState(activity)?.playing }
+            .getOrNull() == true
+        pausedForUi = true
+        pausedWasPlaying = playing
+        if (playing) runCatching { PlayerBridge.pauseLocal(activity) }
+    }
+
+    /**
+     * Muestra un dialog de la UI de DLNA contandolo como UI abierta: el
+     * movil sigue pausado hasta que se cierre el ultimo (los dialogos que
+     * se encadenan desde un boton se abren antes de que el anterior se
+     * cierre, asi que no queda ningun hueco en la pausa).
+     */
+    private fun AlertDialog.Builder.showUiDialog(activity: Activity) {
+        setOnDismissListener { closeUiDialog(activity) }
+        openUiDialogs++
+        show()
+    }
+
+    /**
+     * Como [showUiDialog] pero devuelve el dialog para cerrarlo a mano
+     * (los de progreso "Buscando..." / "Transmitiendo...").
+     */
+    private fun AlertDialog.Builder.createUiDialog(activity: Activity): AlertDialog {
+        setOnDismissListener { closeUiDialog(activity) }
+        openUiDialogs++
+        return create()
+    }
+
+    /** Un dialog de la UI se ha cerrado: si no queda ninguno, se reanuda. */
+    private fun closeUiDialog(activity: Activity) {
+        openUiDialogs = (openUiDialogs - 1).coerceAtLeast(0)
+        if (openUiDialogs == 0) schedulePhoneResume(activity)
+    }
+
+    /**
+     * Programa la reanudacion con un pequeno margen: si entre medias se
+     * abre otro dialog de la UI (p.ej. la lista de televisores que aparece
+     * al terminar la busqueda), la reanudacion se descarta al comprobar el
+     * contador.
+     */
+    private fun schedulePhoneResume(activity: Activity) {
+        resumeJob?.cancel()
+        resumeJob = scope.launch {
+            delay(300)
+            if (openUiDialogs == 0) resumePhoneAfterUi(activity)
+        }
+    }
+
+    /** Reanuda el movil al cerrar la UI de DLNA si no quedo sesion activa. */
+    private fun resumePhoneAfterUi(activity: Activity) {
+        if (!pausedForUi) return
+        pausedForUi = false
+        val wasPlaying = pausedWasPlaying
+        pausedWasPlaying = false
+        // Con sesion activa el movil es el gemelo: la sincronizacion decide.
+        // Durante un envio el que reanuda es el dialog que viene despues.
+        if (wasPlaying && session == null && !casting) {
+            runCatching { PlayerBridge.playLocal(activity) }
         }
     }
 
