@@ -210,6 +210,7 @@ class AddToPlaylistHook(
                             site = load.apiName,
                             siteUrl = current.url,
                             kind = kind,
+                            posterUrl = load.posterUrl,
                         ),
                     )
                     toastAdded(activity, playlistId, 1)
@@ -370,6 +371,7 @@ class AddToPlaylistHook(
                         site = hit.apiName,
                         siteUrl = hit.url,
                         kind = kind,
+                        posterUrl = load?.posterUrl,
                     ),
                 )
                 toastAdded(activity, playlist.id, 1)

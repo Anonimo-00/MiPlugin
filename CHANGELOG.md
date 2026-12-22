@@ -6,6 +6,40 @@ workflow de publicación (no se edita a mano).
 
 ---
 
+## 2026-12-21 (tercera entrega) — DLNA robusto, listas que abren, portadas y gestor
+
+### Corregido
+
+- **DLNA: error UPnP 402 "Invalid Args" al enviar a la TV**. El descubrimiento
+  no hallaba el AVTransport real: el sondeo (`isSoapEndpoint`) mandaba un POST
+  vacío y daba por bueno cualquier endpoint que contestara "sobre SOAP *o un
+  error*", así que elegía puertos que solo devuelven `UPnPError` (8187/7678) y
+  descartaba el AVTransport de verdad (9197). Ahora el sondeo manda un
+  `GetTransportInfo` completo y solo acepta `GetTransportInfoResponse`: es
+  genérico (cualquier televisor UPnP/DLNA), sin especializar modelos ni
+  puertos. En los Samsung el SSDP solo anuncia el receptor DIAL (sin
+  AVTransport); el MediaRenderer vive en `9197/dmr`.
+- **Listas: "Error loading, try again later" al abrir una lista**. CloudStream
+  pasa toda URL por `fixUrl()`, que solo deja pasar las que empiezan por
+  `http`; el esquema propio `listas://` llegaba deformado (le antepone el
+  `mainUrl`) a `load()`, que ya no lo reconocía y devolvía null. Las urls usan
+  ahora una base `http` ficticia (`http://listas.invalid`, TLD reservado por
+  RFC 2606) que `fixUrl` deja intacta, y el provider fija `mainUrl` a esa base.
+
+### Añadido (Fase 2 — UI de listas)
+
+- **Portadas**: cada item guarda el póster de su contenido al añadirlo
+  (`PlaylistItem.posterUrl`); la lista se muestra con el póster de su primer
+  item (inicio, búsqueda y detalle), cada episodio de la lista muestra el suyo,
+  y el detalle usa `backgroundPosterUrl` + el plot de la lista.
+- **Gestor "Mis listas"** (`ListManager`, vía `openSettings`): UI dedicada
+  (icono de ajustes del plugin) para ver y gestionar todas las listas sin
+  entrar una a una — renombrar, descripción, reordenar/borrar elementos, crear.
+- **Personalización**: descripción opcional por lista (`Playlist.description`),
+  editable en el gestor; se muestra como plot de la serie.
+
+---
+
 ## 2026-12-21 (segunda entrega) — Rediseño de la UI de listas (v93)
 
 ### Cambiado

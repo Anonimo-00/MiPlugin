@@ -35,9 +35,6 @@ object ResultScreen {
     /** Etiqueta del botón de listas (para no colocarlo dos veces). */
     const val CHIP_TAG = "com.anonimo00.listas.chip"
 
-    /** Prefijo de la url de una lista guardada. */
-    private const val PLAYLIST_PREFIX = "listas://playlist/"
-
     /** El contenido que muestra la pantalla. */
     data class Current(
         val url: String,
@@ -48,7 +45,7 @@ object ResultScreen {
     ) {
         /** true si la pantalla muestra una lista guardada del plugin. */
         val isPlaylist: Boolean
-            get() = url.startsWith(PLAYLIST_PREFIX)
+            get() = PlaylistUrls.playlistId(url) != null
 
         /** Id de la lista guardada (null si no es una lista). */
         val playlistId: String?

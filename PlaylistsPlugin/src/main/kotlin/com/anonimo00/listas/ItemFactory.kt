@@ -16,6 +16,8 @@ data class EpisodeData(
     val name: String?,
     val season: Int?,
     val episode: Int?,
+    /** Portada del episodio, si el provider la ofrece. */
+    val posterUrl: String? = null,
 )
 
 /**
@@ -49,6 +51,7 @@ object ItemFactory {
         season: Int? = null,
         episode: Int? = null,
         directUrl: String? = null,
+        posterUrl: String? = null,
     ): PlaylistItem = PlaylistItem(
         id = UUID.randomUUID().toString(),
         title = title,
@@ -58,6 +61,7 @@ object ItemFactory {
         season = season,
         episode = episode,
         directUrl = directUrl,
+        posterUrl = posterUrl,
     )
 
     /**
@@ -82,6 +86,7 @@ object ItemFactory {
                 kind = kindOf(tvType, title, episode.episode),
                 season = episode.season,
                 episode = episode.episode,
+                posterUrl = episode.posterUrl,
             )
         }
 }

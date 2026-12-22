@@ -25,5 +25,11 @@ object LoadConvert {
     }
 
     private fun com.lagradost.cloudstream3.Episode.toData(): EpisodeData =
-        EpisodeData(data = data, name = name, season = season, episode = episode)
+        EpisodeData(
+            data = data,
+            name = name,
+            season = season,
+            episode = episode,
+            posterUrl = posterUrl,
+        )
 }

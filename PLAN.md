@@ -38,9 +38,20 @@
 >   nuevas, secciones 6/12/13 reescritas, seccion 14 de documentacion),
 >   `docs/DLNA.md`, `docs/PLAYLISTS.md`, `docs/PUBLICACION.md` y
 >   `CHANGELOG.md` nuevos.
-> - **Pendiente para el usuario**: reconectar el movil y probar DLNA y
->   listas en dispositivo (los plugins v91 ya estan publicados: puede
->   actualizar CloudStream y probar la extension nueva desde ya).
+> - **PUBLICADO (2026-12-21)**: PR #32 (todo, v91), PR #33 (docs/fixes,
+>   merge si pero el publish de CI cayo por red del runner con vimeos —
+>   sin publicacion, sin daño) y PR #34 (rediseño UI listas, **v93** —
+>   primera publicacion incremental real: solo PlaylistsPlugin sube de
+>   version, los otros 13 se arrastran en v91; CI validate 1m14s frente
+>   a 12m33s del run completo). En CloudStream solo debe actualizarse
+>   PlaylistsPlugin a v93.
+> - **Pendiente**: (1) el usuario prueba v93 en su movil (chip "+ Lista"
+>   en pantallas de contenido, selector de episodios, "Mis listas");
+>   (2) reconectar el movil por adb para la prueba E2E del DLNA con la
+>   TV real; (3) afinar `changed-modules.mjs` (tocar `.github/` no deberia
+>   dispara la verificacion completa — leccion del run fallido de v92; se
+>   enviara con la siguiente entrega funcional para no encadenar
+>   publicaciones).
 
 > Documento de planificación completo. El usuario lo pidió ANTES de editar
 > cualquier codigo. Las decisiones autonomous quedan registradas aqui con su

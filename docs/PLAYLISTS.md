@@ -18,11 +18,15 @@ como si fueran una serie más dentro de CloudStream.
 ## 1. La sección "Mis listas"
 
 - En la **portada** de CloudStream aparece la fila **"Mis listas"** con las
-  listas guardadas; también aparecen al **buscar** su nombre.
-- Al abrir una lista, se muestra como una **serie normal** cuyos episodios
-  son los items **en el orden en que se añadieron**.
+  listas guardadas (cada una con la **portada** de su primer elemento); también
+  aparecen al **buscar** su nombre.
+- Al abrir una lista, se muestra como una **serie normal** cuyos episodios son
+  los items **en el orden en que se añadieron**, cada uno con su portada.
 - Reproducir el primero y usar el **"siguiente episodio"** de CloudStream
   recorre la lista entera (temporada → película → OVA → lo que haya en medio).
+- **Gestor dedicado**: el icono de ajustes (tune) del plugin abre **todas las
+  listas** para gestionarlas sin entrar una a una — renombrar, descripción,
+  reordenar/borrar elementos y crear listas nuevas.
 
 ## 2. Añadir contenido (fuera del reproductor)
 
@@ -107,7 +111,8 @@ sintético).
 | `ResultScreen.kt` | Detecta la pantalla de contenido (arguments públicos) y coloca el chip |
 | `LoadConvert.kt` | Convierte fichas de CloudStream (`LoadResponse`) a datos puros |
 | `ItemFactory.kt` | Construcción de items (lógica pura, testeable en JVM) |
-| `PlaylistModels.kt` | Modelos (`Playlist`, `PlaylistItem`, `ItemKind`) y urls propias `listas://` |
+| `PlaylistModels.kt` | Modelos (`Playlist`, `PlaylistItem`, `ItemKind`) y urls con base `http` ficticia |
+| `ListManager.kt` | Gestor dedicado de todas las listas (botón de ajustes del plugin, `openSettings`) |
 | `PlaylistStore.kt` | Persistencia JSON en preferencias |
 | `PlaylistResolver.kt` | Cadena de prioridad (pura, testeable) |
 | `DownloadFinder.kt` | Descargas terminadas de CloudStream |
