@@ -6,6 +6,47 @@ workflow de publicación (no se edita a mano).
 
 ---
 
+## 2026-12-21 (segunda entrega) — Rediseño de la UI de listas (v93)
+
+### Cambiado
+
+- **PlaylistsPlugin: fuera del reproductor**. Se quita el botón "Lista" de
+  los controles del reproductor de CloudStream (pedido explícito del
+  usuario); todo el flujo vive ahora en las pantallas de contenido y en la
+  sección "Mis listas":
+  - Chip **"+ Lista"** en las pantallas de resultado: película se añade
+    directo; serie/anime con **selector de episodios con casillas** (en el
+    orden de la lista, con "Seleccionar todo/Ninguno").
+  - Dentro de una lista guardada el chip es **"Listas"** y abre su menú:
+    **＋ Añadir contenido...** (búsqueda en paralelo en todos los providers
+    instalados, sin salir de la lista), renombrar, borrar lista y gestionar
+    elementos (subir/bajar/borrar).
+
+### Corregido
+
+- **"No hay nada reproduciendo" en películas descargadas**: el snapshot leía
+  `currentDownloadedFile`/`currentLink` del fragment de la pantalla, pero
+  CloudStream los guarda en el objeto del reproductor (`CS3IPlayer`). El
+  flujo que los leía desaparece: la nueva UI lee los `arguments` **públicos**
+  del fragment (`url`, `apiName`, `name`) y usa las APIs públicas
+  `load()`/`search()`/`APIHolder` — sin reflexión sobre ViewModels privados.
+- **El scope de corrutinas del hook quedaba cancelado para siempre** tras
+  `stop()` (que `start()` llama para reiniciar): ya no se cancela ahí.
+- **Dialogo de progreso** podía quedar colgado si el provider se colgaba
+  (timeout de 30 s en `load()`) o filtrar si la activity se destruía
+  (cierre seguro).
+
+### Añadido
+
+- Separación `LoadConvert` (fichas de CloudStream → datos) / `ItemFactory`
+  (lógica pura de construcción de items): testeable en JVM **sin** el
+  classpath de CloudStream (6 tests nuevos).
+- `ResultScreen`: detección de la pantalla de contenido y colocación del
+  chip en el primer anclaje disponible (insignias de metadatos → póster →
+  raíz de la pantalla).
+
+---
+
 ## 2026-12-21 — DLNA funcional y sincronizado, plugin de Listas, publicación incremental
 
 ### Añadido
