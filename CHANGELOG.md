@@ -25,10 +25,16 @@ workflow de publicación (no se edita a mano).
 
 ### Corregido
 
-- **Listas: el botón "+ Lista" podía desaparecer entero.** La detección de la
-  pantalla de contenido exigía la vista `result_title`; si una versión de la
-  app la movía o renombraba, el botón no aparecía **y no quedaba rastro en el
-  log** (salida silenciosa). Ahora hay una segunda pasada de detección
+- **Listas: el botón "+ Lista" podía desaparecer entero.** Dos causas.
+  1) **El sondeo del gancho solo arrancaba con `onActivityResumed`**: si el
+  plugin se cargaba con la app ya en primer plano (carga perezosa — lo
+  habitual), ese evento ya había pasado y el sondeo moría **en silencio** (ni
+  chip ni log; por eso a veces "aparecía" tras cambiar de app). Ahora el hook
+  arranca el sondeo al cargarse y, si no hay activity observada, usa la de
+  CloudStream por reflejo (`CommonActivity.INSTANCE.getActivity()`, el mismo
+  fallback que DlnaCasterPlugin).
+  2) La detección exigía la vista `result_title`; si una versión de la app la
+  movía o renombraba, el botón tampoco aparecía. Ahora hay una segunda pasada
   (fragmento con `url`+`apiName`+vista visible; el reproductor nunca entra
   porque sus `arguments` no llevan esas claves), diagnóstico en el log cuando
   no hay pantalla detectable, y el chip se coloca con márgenes (antes quedaba
