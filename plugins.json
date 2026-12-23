@@ -18,7 +18,7 @@
         "version": 91,
         "internalName": "CinecalidadProvider",
         "description": "Peliculas, series y animes en espanol latino desde cinecalidad.org",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/e6c4888959a8a78cfdf19d17bf7afef4354790b8/CinecalidadProvider.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/5d65f2501ef5e0badc8713c947312ea4f461bab5/CinecalidadProvider.cs3",
         "name": "CinecalidadProvider"
     },
     {
@@ -34,7 +34,7 @@
         "version": 103,
         "internalName": "DlnaCasterPlugin",
         "description": "Transmite las descargas a televisores DLNA/UPnP de la red local",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/e6c4888959a8a78cfdf19d17bf7afef4354790b8/DlnaCasterPlugin.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/5d65f2501ef5e0badc8713c947312ea4f461bab5/DlnaCasterPlugin.cs3",
         "name": "DlnaCasterPlugin"
     },
     {
@@ -55,7 +55,7 @@
         "version": 91,
         "internalName": "FlixCornProvider",
         "description": "Series y animes en espanol latino desde flixcorn.net",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/e6c4888959a8a78cfdf19d17bf7afef4354790b8/FlixCornProvider.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/5d65f2501ef5e0badc8713c947312ea4f461bab5/FlixCornProvider.cs3",
         "name": "FlixCornProvider"
     },
     {
@@ -77,7 +77,7 @@
         "version": 91,
         "internalName": "FlixLatamProvider",
         "description": "Peliculas, series y animes en espanol latino desde flixlatam.com",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/e6c4888959a8a78cfdf19d17bf7afef4354790b8/FlixLatamProvider.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/5d65f2501ef5e0badc8713c947312ea4f461bab5/FlixLatamProvider.cs3",
         "name": "FlixLatamProvider"
     },
     {
@@ -99,7 +99,7 @@
         "version": 91,
         "internalName": "GnulaProvider",
         "description": "Peliculas, series y animes en espanol latino desde gnula.la",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/e6c4888959a8a78cfdf19d17bf7afef4354790b8/GnulaProvider.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/5d65f2501ef5e0badc8713c947312ea4f461bab5/GnulaProvider.cs3",
         "name": "GnulaProvider"
     },
     {
@@ -120,7 +120,7 @@
         "version": 91,
         "internalName": "HdfullProvider",
         "description": "Peliculas y series en espanol latino desde hdfull.org (necesita cuenta)",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/e6c4888959a8a78cfdf19d17bf7afef4354790b8/HdfullProvider.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/5d65f2501ef5e0badc8713c947312ea4f461bab5/HdfullProvider.cs3",
         "name": "HdfullProvider"
     },
     {
@@ -140,7 +140,7 @@
         "version": 91,
         "internalName": "LatanimeProvider",
         "description": "Animes en espanol latino desde latanime.org",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/e6c4888959a8a78cfdf19d17bf7afef4354790b8/LatanimeProvider.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/5d65f2501ef5e0badc8713c947312ea4f461bab5/LatanimeProvider.cs3",
         "name": "LatanimeProvider"
     },
     {
@@ -162,7 +162,7 @@
         "version": 91,
         "internalName": "PelisPlusHDProvider",
         "description": "Peliculas, series y animes en espanol latino desde pelisplushd1.ws",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/e6c4888959a8a78cfdf19d17bf7afef4354790b8/PelisPlusHDProvider.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/5d65f2501ef5e0badc8713c947312ea4f461bab5/PelisPlusHDProvider.cs3",
         "name": "PelisPlusHDProvider"
     },
     {
@@ -183,7 +183,7 @@
         "version": 91,
         "internalName": "SeriesLanProvider",
         "description": "Series y animes en espanol latino desde serieslan.live",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/e6c4888959a8a78cfdf19d17bf7afef4354790b8/SeriesLanProvider.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/5d65f2501ef5e0badc8713c947312ea4f461bab5/SeriesLanProvider.cs3",
         "name": "SeriesLanProvider"
     },
     {
@@ -207,7 +207,7 @@
         "version": 98,
         "internalName": "SoloLatinoProvider",
         "description": "Peliculas, series, animes y doramas en espanol latino desde sololatino.net",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/e6c4888959a8a78cfdf19d17bf7afef4354790b8/SoloLatinoProvider.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/5d65f2501ef5e0badc8713c947312ea4f461bab5/SoloLatinoProvider.cs3",
         "name": "SoloLatinoProvider"
     },
     {
@@ -223,7 +223,7 @@
         "version": 91,
         "internalName": "TimeFixPlugin",
         "description": "Repara las descargas con la linea de tiempo rota: comprueba el indice de tiempos y lo reconstruye sin recodificar",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/e6c4888959a8a78cfdf19d17bf7afef4354790b8/TimeFixPlugin.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/5d65f2501ef5e0badc8713c947312ea4f461bab5/TimeFixPlugin.cs3",
         "name": "TimeFixPlugin"
     },
     {
@@ -243,7 +243,7 @@
         "version": 91,
         "internalName": "VerGnulaProvider",
         "description": "Peliculas en espanol latino desde ver.gnula.one",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/e6c4888959a8a78cfdf19d17bf7afef4354790b8/VerGnulaProvider.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/5d65f2501ef5e0badc8713c947312ea4f461bab5/VerGnulaProvider.cs3",
         "name": "VerGnulaProvider"
     },
     {
@@ -263,7 +263,7 @@
         "version": 91,
         "internalName": "VerPeliculasUltraProvider",
         "description": "Peliculas en espanol latino desde verpeliculasultra.com",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/e6c4888959a8a78cfdf19d17bf7afef4354790b8/VerPeliculasUltraProvider.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/5d65f2501ef5e0badc8713c947312ea4f461bab5/VerPeliculasUltraProvider.cs3",
         "name": "VerPeliculasUltraProvider"
     },
     {
@@ -282,7 +282,7 @@
         ],
         "version": 100,
         "internalName": "PlaylistsPlugin",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/e6c4888959a8a78cfdf19d17bf7afef4354790b8/PlaylistsPlugin.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/5d65f2501ef5e0badc8713c947312ea4f461bab5/PlaylistsPlugin.cs3",
         "name": "PlaylistsPlugin"
     },
     {
@@ -298,7 +298,28 @@
         ],
         "version": 102,
         "internalName": "AutoGestorPlugin",
-        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/e6c4888959a8a78cfdf19d17bf7afef4354790b8/AutoGestorPlugin.cs3",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/5d65f2501ef5e0badc8713c947312ea4f461bab5/AutoGestorPlugin.cs3",
         "name": "AutoGestorPlugin"
+    },
+    {
+        "fileHash": "sha256-6f3c70d1a017e51bef071e9642b56f728c76ee027c808ce666901783bef820ad",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/Anonimo-00/MiPlugin",
+        "fileSize": 95075,
+        "description": "Peliculas y series en espanol desde pelispedia.is",
+        "language": "es",
+        "status": 1,
+        "iconUrl": "https://pelispedia.is/wp-content/uploads/2022/01/cropped-pelispediafavicon-e1642201982676-192x192.png",
+        "tvTypes": [
+            "Movie",
+            "TvSeries"
+        ],
+        "authors": [
+            "Anonimo-00"
+        ],
+        "version": 104,
+        "internalName": "PelispediaProvider",
+        "url": "https://raw.githubusercontent.com/Anonimo-00/MiPlugin/5d65f2501ef5e0badc8713c947312ea4f461bab5/PelispediaProvider.cs3",
+        "name": "PelispediaProvider"
     }
 ]
