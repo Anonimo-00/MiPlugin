@@ -137,6 +137,9 @@ class AutoMonitor(
     // ------------------------------------------------------------------
 
     private fun poll(activity: Activity) {
+        // Con las dos reglas desactivadas no hay nada que vigilar: ni se
+        // lee el reproductor (ahora bateria) ni se anota nada.
+        if (settings.deleteKeep < 0 && settings.predescarga <= 0) return
         val state = PlayerReader.read(activity) ?: run {
             lastEpisodeId = null
             finishedLatched = null
