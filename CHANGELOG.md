@@ -6,6 +6,22 @@ workflow de publicación (no se edita a mano).
 
 ---
 
+## 2026-12-22 (séptima entrega) — Las listas se ven actualizadas sin reiniciar la app (v100)
+
+### Corregido
+
+- **Listas: los items acabados de añadir no aparecían hasta reiniciar la
+  app.** CloudStream guarda el resultado de `load()` **10 minutos** por
+  proveedor+url (cache de `APIRepository`): al reabrir una lista tras añadir
+  un item dentro de esa ventana, la app enseñaba la versión antigua (y solo
+  un reinicio la limpiaba). Ahora cada mutación del store (añadir/quitar/
+  mover items, renombrar, borrar, backfill de portadas) borra por reflejo
+  nuestras entradas de esa cache: al reabrir la lista se ve lo nuevo al
+  instante. Si el futuro cambia esa estructura interna, se degrada sin daño
+  (la cache caduca sola).
+
+---
+
 ## 2026-12-22 (sexta entrega) — Servidor DLNA se apaga al desconectar, popup de permiso en los mensajes, portadas automáticas y botón "+ Lista" robusto (v97)
 
 ### Cambiado
