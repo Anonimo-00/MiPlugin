@@ -160,8 +160,44 @@ class AddToPlaylistHook(
     private fun refresh(activity: Activity) {
         val current = ResultScreen.find(activity) ?: return
         val text = if (current.isPlaylist) "Listas" else "+ Lista"
+        if (current.isPlaylist) backfillPortadas(current.playlistId)
         ResultScreen.placeChip(activity, current, text) {
             onChipClick(activity, current)
+        }
+    }
+
+    /** Listas cuyo backfill de portadas ya se lanzo (una vez por sesion). */
+    private val portadasBackfilled = mutableSetOf<String>()
+
+    /**
+     * Los items anadidos antes de empezar a guardar la portada no tienen
+     * [PlaylistItem.posterUrl] y la lista se ve sin caratulas. Al abrir una
+     * lista, los items a los que les falte se re-sacagan de la ficha del
+     * contenido en segundo plano (una carga por item) y se guardan: la
+     * portada aparece al volver a abrirla. Nunca descarga el contenido:
+     * solo lee la ficha.
+     */
+    private fun backfillPortadas(playlistId: String?) {
+        if (playlistId == null) return
+        if (!portadasBackfilled.add(playlistId)) return
+        scope.launch {
+            val playlist = withContext(Dispatchers.IO) { store.get(playlistId) }
+                ?: return@launch
+            for (item in playlist.items) {
+                if (!item.posterUrl.isNullOrBlank()) continue
+                val site = item.site ?: continue
+                val siteUrl = item.siteUrl ?: continue
+                val api = APIHolder.getApiFromNameNull(site) ?: continue
+                val poster = withTimeoutOrNull(LOAD_TIMEOUT_MS) {
+                    runCatching { api.load(siteUrl)?.posterUrl }.getOrNull()
+                }
+                if (!poster.isNullOrBlank()) {
+                    withContext(Dispatchers.IO) {
+                        store.updateItemPoster(playlistId, item.id, poster)
+                    }
+                    Log.d(TAG, "Portada recuperada para '${item.title}'")
+                }
+            }
         }
     }
 
