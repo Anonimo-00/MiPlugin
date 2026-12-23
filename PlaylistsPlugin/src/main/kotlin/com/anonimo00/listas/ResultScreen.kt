@@ -65,19 +65,67 @@ object ResultScreen {
             "result_title", "id", activity.packageName,
         )
 
-        val candidates = mutableListOf<Current>()
+        val strict = mutableListOf<Current>()
+        val loose = mutableListOf<Current>()
+        var total = 0
+        var conDatos = 0
         for (fragment in collectFragments(fragmentManager)) {
+            total++
             val arguments = noArg(fragment, "getArguments") ?: continue
             val url = stringArgument(arguments, "url") ?: continue
             val apiName = stringArgument(arguments, "apiName") ?: continue
             val view = noArg(fragment, "getView") as? View ?: continue
-            // Debe ser una pantalla de contenido (tiene título), no el
-            // reproductor ni la portada.
-            if (titleId != 0 && view.findViewById<View>(titleId) == null) continue
+            conDatos++
             val name = stringArgument(arguments, "name") ?: url
-            candidates += Current(url, apiName, name, view)
+            val current = Current(url, apiName, name, view)
+            // Pasada estricta: pantalla de contenido con titulo (no el
+            // reproductor ni la portada). El reproductor NUNCA entra en
+            // ninguna pasada: sus arguments no llevan url/apiName.
+            if (titleId == 0 || view.findViewById<View>(titleId) != null) {
+                strict += current
+            } else {
+                loose += current
+            }
         }
-        return candidates.firstOrNull { it.root.isShown } ?: candidates.firstOrNull()
+        // Si ninguna vista tiene el titulo (una version de la app lo movio o
+        // renombro), se usa la segunda pasada: fragment con url+apiName+vista
+        // visible. Sin esto el boton desaparecia entero al cambiar el layout.
+        val candidates = if (strict.isEmpty()) loose else strict
+        val result = candidates.firstOrNull { it.root.isShown } ?: candidates.firstOrNull()
+        if (result == null) {
+            logNoScreen(total, conDatos, titleId)
+        } else if (strict.isEmpty()) {
+            logLooseRescue(result.url)
+        }
+        return result
+    }
+
+    /** Ultima vez que se registro un "no hay pantalla de contenido". */
+    private var lastNoScreenLog = 0L
+
+    /**
+     * Diagnostico (con throttle) de por que no se detecta ninguna pantalla de
+     * contenido: sin esto, cuando la app cambia la estructura es adivinar.
+     */
+    private fun logNoScreen(total: Int, conDatos: Int, titleId: Int) {
+        val now = System.currentTimeMillis()
+        if (now - lastNoScreenLog < 15_000L) return
+        lastNoScreenLog = now
+        Log.w(
+            TAG,
+            "Sin pantalla de contenido: $total fragments en total, $conDatos " +
+                "con url/apiName/vista, id de result_title=$titleId",
+        )
+    }
+
+    /** Avisa (con throttle) cuando la deteccion estricta fallo y salvo la holgada. */
+    private var lastLooseLog = 0L
+
+    private fun logLooseRescue(url: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastLooseLog < 60_000L) return
+        lastLooseLog = now
+        Log.w(TAG, "Pantalla detectada sin result_title (layout cambio?): $url")
     }
 
     /** El botón de listas ya colocado en esta pantalla (null si no hay). */
@@ -143,6 +191,9 @@ object ResultScreen {
     }
 
     private fun place(anchor: ViewGroup, chip: View, overlay: Boolean): Boolean = runCatching {
+        // Margen propio para que el chip no quede pegado al borde ni a las
+        // insignias vecinas (antes se veia chueco segun el layout ancla).
+        val margin = (6 * anchor.resources.displayMetrics.density).toInt()
         if (overlay) {
             anchor.addView(
                 chip,
@@ -150,10 +201,21 @@ object ResultScreen {
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     Gravity.TOP or Gravity.END,
-                ),
+                ).apply {
+                    topMargin = margin * 2
+                    marginEnd = margin * 2
+                },
             )
         } else {
-            anchor.addView(chip)
+            anchor.addView(
+                chip,
+                ViewGroup.MarginLayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    setMargins(margin, margin, margin, margin)
+                },
+            )
         }
         true
     }.getOrElse { false }

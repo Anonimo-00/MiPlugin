@@ -180,6 +180,7 @@ internal object SoloLatinoStream {
             return emptyList()
         }
         val deadline = System.currentTimeMillis() + VOE_WAIT_MS
+        var lastDiag = 0L
         while (System.currentTimeMillis() < deadline) {
             // El reproductor tambien puede publicar la playlist por JS.
             val intercepted = SoloLatinoWeb.interceptedStream
@@ -188,13 +189,28 @@ internal object SoloLatinoStream {
                     listOf(interceptedLink(name, intercepted, SoloLatinoWeb.pageUrl())),
                 )
             }
-            val encrypted = voePayload(SoloLatinoWeb.currentDom())
+            val dom = SoloLatinoWeb.currentDom()
+            val encrypted = voePayload(dom)
             if (encrypted != null) {
                 val links = decryptVoe(name, encrypted)
                 if (links.isNotEmpty()) {
                     android.util.Log.d(SoloLatinoWeb.TAG, "Voe resuelto en el navegador ($name)")
                     return keepWorking(links)
                 }
+            }
+            // Diagnostico (cada ~6 s): donde se atasca el reto. Sin esto no
+            // se distingue "el WebView no paso el Altcha" de "paso y la
+            // pagina final no trajo el payload".
+            val now = System.currentTimeMillis()
+            if (now - lastDiag > 6_000L) {
+                lastDiag = now
+                val url = runCatching { SoloLatinoWeb.pageUrl() }.getOrNull().orEmpty()
+                val gate = dom.contains("altcha", ignoreCase = true) ||
+                    dom.contains("Confirm you", ignoreCase = true)
+                android.util.Log.d(
+                    SoloLatinoWeb.TAG,
+                    "Voe en espera: url=$url gateAltcha=$gate domLen=${dom.length}",
+                )
             }
             delay(600L)
         }

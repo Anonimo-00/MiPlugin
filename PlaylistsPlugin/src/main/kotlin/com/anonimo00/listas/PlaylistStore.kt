@@ -68,6 +68,23 @@ class PlaylistStore(context: Context) {
         playlist.copy(items = playlist.items.filterNot { it.id == itemId })
     }
 
+    /**
+     * Guarda la portada de un item existente (el backfill de los items
+     * antigos que se anadieron antes de guardarla). Si la portada ya no
+     * cambia, no reescribe nada.
+     */
+    fun updateItemPoster(playlistId: String, itemId: String, posterUrl: String) =
+        mutate(playlistId) { playlist ->
+            val items = playlist.items.map {
+                if (it.id == itemId && it.posterUrl.isNullOrBlank()) {
+                    it.copy(posterUrl = posterUrl)
+                } else {
+                    it
+                }
+            }
+            playlist.copy(items = items)
+        }
+
     /** Mueve un item [delta] posiciones (positivo = hacia abajo). */
     fun moveItem(playlistId: String, itemId: String, delta: Int) = mutate(playlistId) { playlist ->
         val items = playlist.items.toMutableList()

@@ -6,6 +6,48 @@ workflow de publicación (no se edita a mano).
 
 ---
 
+## 2026-12-22 (sexta entrega) — Servidor DLNA se apaga al desconectar, popup de permiso en los mensajes, portadas automáticas y botón "+ Lista" robusto (v97)
+
+### Cambiado
+
+- **DLNA: el servidor HTTP del móvil se APAGA al terminar la sesión**
+  (desconexión, la TV parado o conexión perdida). Desde el primer envío
+  vivía para siempre y al cerrar la sesión se reabría a toda la red: con la
+  sesión cerrada no hay nada que servir. El siguiente envío lo relanza solo
+  (`ensureStarted`, puerto nuevo; no molesta porque cada envío da al televisor
+  una url nueva). La pausa de la TV **no** termina la sesión (`onSessionEnded`
+  solo llega con STOPPED/NO_MEDIA repetido), así que reanudar siempre tiene
+  servidor.
+- **DLNA: los mensajes de fallo avisan del popup de permiso.** Verificado en
+  un Samsung real: sin aceptar el popup de la TV no reproduce nada (y el
+  mensaje de "standby/atascado" llevaba a un callejón sin salida). Ahora el
+  error recuerda que se acepte el popup con el control remoto.
+
+### Corregido
+
+- **Listas: el botón "+ Lista" podía desaparecer entero.** La detección de la
+  pantalla de contenido exigía la vista `result_title`; si una versión de la
+  app la movía o renombraba, el botón no aparecía **y no quedaba rastro en el
+  log** (salida silenciosa). Ahora hay una segunda pasada de detección
+  (fragmento con `url`+`apiName`+vista visible; el reproductor nunca entra
+  porque sus `arguments` no llevan esas claves), diagnóstico en el log cuando
+  no hay pantalla detectable, y el chip se coloca con márgenes (antes quedaba
+  "chueco" según el ancla).
+- **Listas: las portadas de los items antiguos se recuperan solas.** Los items
+  añadidos antes de la v94 no guardaban `posterUrl` y la lista se veía sin
+  carátulas. Al abrir una lista, los items sin portada se vuelven a sacar de
+  la ficha del contenido en segundo plano (solo lee la ficha; **nunca descarga
+  el contenido**) y se guardan: aparecen al volver a abrirla.
+
+### Diagnóstico
+
+- **SoloLatino/Voe**: mientras se espera el reto Altcha, el log registra cada
+  ~6 s en qué página está el WebView y si sigue el gate de Altcha, para
+  distinguir "el reto no pasó" de "pasó y faltó el payload" en la próxima
+  prueba.
+
+---
+
 ## 2026-12-22 (quinta entrega) — Voe resuelto en el navegador y pausa en toda la UI de DLNA (v96)
 
 ### Añadido

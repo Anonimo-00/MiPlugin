@@ -827,13 +827,18 @@ class DlnaUi(private val applicationContext: Context) {
                 return "La TV rechaza todas las ordenes (error UPnP 402): esta " +
                     "apagada o en espera de red (que no activa el reproductor), " +
                     "o su transporte esta atascado. Enciendela con el control " +
-                    "remoto y, si sigue igual, reiniciala."
+                    "remoto y, si sigue igual, reiniciala. Y si la TV llega a " +
+                    "mostrar un popup pidiendo permiso para reproducir, " +
+                    "aceptalo con el control remoto."
             }
         }
         return if (!set.ok) {
             "no se pudo cargar el video en el televisor (${set.explain()})"
         } else if (!play.ok) {
-            "el video se cargo, pero el televisor no inicio la reproduccion (${play.explain()})"
+            "el video se cargo, pero el televisor no inicio la reproduccion " +
+                "(${play.explain()}). Revisa la TV: si muestra un popup " +
+                "pidiendo permiso para reproducir, aceptalo con el control " +
+                "remoto."
         } else {
             set.explain()
         }
@@ -1133,7 +1138,14 @@ class DlnaUi(private val applicationContext: Context) {
         lastTvState = ""
         sync?.stop()
         sync = null
-        server.restrictTo(null)
+        // El servidor se APAGA al terminar la sesion: sin sesion activa no
+        // hay nada que servir y dejarlo vivo (ademas reabierto a toda la
+        // red) era un desperdicio. El proximo envio lo relanza solo con
+        // ensureStarted; el puerto puede cambiar porque cada envio da al
+        // televisor una url nueva. La pausa de la TV NO termina la sesion
+        // (onSessionEnded solo llega con STOPPED/NO_MEDIA repetido), asi
+        // que reanudar sigue teniendo servidor.
+        server.stop()
         val activity = currentActivity()
         if (activity == null) {
             if (message != null) Log.i(TAG, message)
