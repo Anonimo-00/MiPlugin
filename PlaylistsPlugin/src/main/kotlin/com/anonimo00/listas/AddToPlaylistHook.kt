@@ -98,6 +98,12 @@ class AddToPlaylistHook(
             override fun onActivityPaused(activity: Activity) {
                 if (watched?.get() === activity) {
                     watched = null
+                }
+                // Se para si la activity pausada es la que se este usando
+                // (observada o la de CloudStream por reflejo): al volver,
+                // `onActivityResumed` relanza el sondeo.
+                val current = currentActivity()
+                if (current == null || current === activity) {
                     stopPolling()
                 }
             }
@@ -109,6 +115,33 @@ class AddToPlaylistHook(
         application = app
         callbacks = lifecycle
         app.registerActivityLifecycleCallbacks(lifecycle)
+        // El plugin puede cargarse con la app YA en primer plano (carga
+        // perezosa): ese `onActivityResumed` ya paso y no se repetira hasta
+        // que el usuario cambie de app. Sin este arranque inmediato el sondeo
+        // quedaba muerto en silencio y el boton "+ Lista" nunca aparecia.
+        startPolling()
+    }
+
+    /**
+     * Activity en uso: la observada por los callbacks o, si no hay (el
+     * plugin se cargo despues del primer [Application.ActivityLifecycleCallbacks.onActivityResumed]),
+     * la singleton de CloudStream por reflejo — el mismo fallback que usa
+     * DlnaCasterPlugin (`CommonActivity.INSTANCE.getActivity()`).
+     */
+    private fun currentActivity(): Activity? {
+        val observed = watched?.get()
+        if (observed != null && !observed.isFinishing && !observed.isDestroyed) {
+            return observed
+        }
+        val common = runCatching {
+            val clazz = Class.forName("com.lagradost.cloudstream3.CommonActivity")
+            val instance = clazz.getField("INSTANCE").get(null)
+            clazz.getMethod("getActivity").invoke(instance) as? Activity
+        }.getOrNull()
+        if (common != null && !common.isFinishing && !common.isDestroyed) {
+            return common
+        }
+        return null
     }
 
     /**
@@ -131,6 +164,9 @@ class AddToPlaylistHook(
 
     private fun startPolling() {
         if (polling) return
+        // Sin Activity no hay nada que colocar: el sondeo arrancara en el
+        // proximo `onActivityResumed` (o en el proximo `start()`).
+        if (currentActivity() == null) return
         polling = true
         handler.post(pollRunnable)
     }
@@ -142,8 +178,8 @@ class AddToPlaylistHook(
 
     private val pollRunnable = object : Runnable {
         override fun run() {
-            val activity = watched?.get()
-            if (activity == null || activity.isFinishing) {
+            val activity = currentActivity()
+            if (activity == null) {
                 stopPolling()
                 return
             }
