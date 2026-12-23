@@ -6,6 +6,29 @@ workflow de publicación (no se edita a mano).
 
 ---
 
+## 2026-12-23 (décima entrega) — Plugin nuevo: Pelispedia (peliculas y series)
+
+### Añadido
+
+- **PelispediaProvider**: catalogo de peliculas y series en espanol desde
+  `pelispedia.is` (WordPress/tema torofilm, sin API REST: todo se parsea del
+  HTML).
+  - Busqueda por `/?s=` con la busqueda inteligente compartida (variantes y
+    titulos alternativos de TMDB).
+  - Pagina principal: cartelera de peliculas y series + categorias
+    (accion, animacion, terror, comedia).
+  - Fichas completas (titulo, sinopsis, generos, anno, nota TMDB, portada).
+  - **Series**: los episodios no vienen en el HTML; se piden por temporada al
+    AJAX del tema (`action_select_season`) y se enlazan a las paginas
+    `/capitulo/`. Respaldo con los capitulos estaticos si el AJAX falla.
+  - **Reproduccion**: las URLs `trembed` del sitio envuelven al reproductor
+    real (`fastream.to`), que resuelve el extractor integrado de CloudStream.
+    No se reimplementa ningun descifrado.
+- El sitio no tiene seccion de anime (ni ruta ni categoria), asi que el
+  provider solo anuncia Movie y TvSeries.
+
+---
+
 ## 2026-12-22 (novena entrega) — DLNA: relay de streams para TVs sin internet (v101)
 
 ### Añadido
