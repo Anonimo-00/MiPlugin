@@ -6,6 +6,30 @@ workflow de publicación (no se edita a mano).
 
 ---
 
+## 2026-12-22 (novena entrega) — DLNA: relay de streams para TVs sin internet (v101)
+
+### Añadido
+
+- **Relay de retransmision (DLNA)**: cuando la TV no puede bajar un enlace
+  por su cuenta (sin internet — el caso de esta TV—, o un CDN que la
+  bloquea), el plugin lo **retransmite desde el movil** por la red local:
+  el movil baja el stream por fragmentos (con los **2 siguientes de
+  predescarga** y una cache de 24 MB) y se lo sirve a la TV. Las playlists
+  HLS se reescriben (segmentos, llaves AES y variantes apuntan al movil)
+  y los MP4 directos usan paso de `Range`. Los `#EXT-X-MEDIA` (audios /
+  subtitulos alternos) se omiten: la TV sin internet nunca podria abrirlos.
+- **Orden de intento**: primero **directo** (si la TV tiene internet, no
+  hay sobrecarga alguna); el relay solo se activa cuando el directo falla.
+  Si la TV esta apagada o con el transporte atascado **no** se retransmite
+  (no serviria de nada) y se reporta el fallo original.
+- **Limpieza**: al terminar la sesion (desconexión, la TV paro, capitulo
+  nuevo) la cache del relay se libera al instante — no queda nada
+  ocupando memoria (pedido explicito del usuario).
+- Tests unitarios de la reescritura de playlists (logica pura, sin Android
+  ni red).
+
+---
+
 ## 2026-12-22 (octava entrega) — Plugin nuevo: AutoGestor (borrar vistos + predescarga, configurable)
 
 ### Añadido
