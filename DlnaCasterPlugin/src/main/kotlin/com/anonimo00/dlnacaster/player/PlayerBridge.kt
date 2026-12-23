@@ -92,7 +92,10 @@ object PlayerBridge {
                 val url = link.url?.takeIf { it.isNotBlank() }
                     ?: playingUri?.toString()
                 if (url != null) {
-                    val source = sourceOf(activity, url, link.name)
+                    // Con el referer/cabeceras del enlace original: el relay
+                    // de retransmision los necesita para que los CDNs lo
+                    // acepten.
+                    val source = sourceOf(activity, url, link.name, link.referer, link.headers)
                     if (source != null) {
                         Log.d(TAG, "Modo: RED -> ${source.key}")
                         return source
@@ -277,12 +280,20 @@ object PlayerBridge {
     }
 
     /** Clasifica una URL (o URI) segun su esquema. */
-    private fun sourceOf(context: Context, url: String, name: String?): PlaybackSource? {
+    private fun sourceOf(
+        context: Context,
+        url: String,
+        name: String?,
+        referer: String? = null,
+        headers: Map<String, String> = emptyMap(),
+    ): PlaybackSource? {
         val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return null
         return when (uri.scheme?.lowercase()) {
             "http", "https" -> PlaybackSource.Network(
                 name = name?.takeIf { it.isNotBlank() } ?: "Video",
                 url = url,
+                referer = referer,
+                headers = headers,
             )
             "file", "content" -> {
                 val displayName = LocalMedia.displayName(context, uri)

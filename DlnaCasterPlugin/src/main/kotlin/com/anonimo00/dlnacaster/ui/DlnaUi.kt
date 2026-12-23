@@ -26,6 +26,7 @@ import com.anonimo00.dlnacaster.net.NetworkUtils
 import com.anonimo00.dlnacaster.net.SubnetScanner
 import com.anonimo00.dlnacaster.player.PlayerBridge
 import com.anonimo00.dlnacaster.player.ResumeBridge
+import com.anonimo00.dlnacaster.relay.StreamRelay
 import com.anonimo00.dlnacaster.soap.AvTransportClient
 import com.anonimo00.dlnacaster.soap.RenderingControlClient
 import com.anonimo00.dlnacaster.ssdp.SsdpDiscovery
@@ -81,6 +82,13 @@ class DlnaUi(private val applicationContext: Context) {
 
     /** Servidor HTTP en marcha (se reutiliza entre envios y capitulos). */
     private val server = LocalHttpServer()
+
+    /** Retransmision de streams: para TVs sin internet, el movil baja el
+     *  stream por fragmentos y se lo sirve por la red local. */
+    private val relay = StreamRelay()
+
+    /** Id del relay activo del ultimo envio de red (se limpia al terminar). */
+    private var activeRelayId: String? = null
 
     /** Scope gestionado: todas las operaciones quedan canceladas al descargar. */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -238,6 +246,8 @@ class DlnaUi(private val applicationContext: Context) {
         session = null
         sync?.stop()
         sync = null
+        stopRelay()
+        relay.stopAll()
         server.stop()
         scope.cancel()
     }
@@ -782,29 +792,112 @@ class DlnaUi(private val applicationContext: Context) {
         device: UpnpDevice,
         source: PlaybackSource,
     ): SendResult = when (source) {
-        is PlaybackSource.Network -> {
-            val mime = LocalMedia.mimeTypeOfUrl(source.url)
-            // `cast` hace la secuencia correcta: parar lo anterior, poner la
-            // URI y reproducir. Si se vacia el transporte despues de poner la
-            // URI, el televisor responde "402 Invalid Args" al Play.
-            val (set, play) = AvTransportClient.cast(device, source.url, source.name, null, mime)
-            val ok = set.ok && play.ok
-            SendResult(
-                ok = ok,
-                message = if (ok) {
-                    "Enviado a ${device.friendlyName}: ${source.name}\n" +
-                        "Si en la tele aparece un aviso para permitir la conexion, " +
-                        "aceptalo.\n" +
-                        "El celular queda en silencio y sincronizado: sus botones " +
-                        "(play/pausa/seek) controlan tambien la TV. El boton DLNA " +
-                        "muestra el estado y permite desconectar."
-                } else {
-                    "El televisor no acepto la orden (${failReason(set, play, device)})"
-                },
-                url = source.url,
-            )
-        }
+        is PlaybackSource.Network -> sendNetwork(context, device, source)
         is PlaybackSource.Local -> sendLocal(context, device, source)
+    }
+
+    /**
+     * Envia un enlace de internet al televisor.
+     *
+     * Primero **directo** (si la TV tiene internet, baja el enlace por su
+     * cuenta). Si la TV no pudo con el enlace (sin internet, CDN que la
+     * bloquea...), se **retransmite desde el movil** por la red local: el
+     * movil baja el stream por fragmentos (con los 2 siguientes de
+     * predescarga) y se lo sirve a la TV. Si la TV esta apagada o con el
+     * transporte atascado no se retransmite (no serviria de nada): se
+     * reporta el fallo original.
+     */
+    private fun sendNetwork(
+        context: Context,
+        device: UpnpDevice,
+        source: PlaybackSource.Network,
+    ): SendResult {
+        // El relay del envio anterior (si hay) ya no hace falta.
+        stopRelay()
+        val mime = LocalMedia.mimeTypeOfUrl(source.url)
+        // `cast` hace la secuencia correcta: parar lo anterior, poner la
+        // URI y reproducir. Si se vacia el transporte despues de poner la
+        // URI, el televisor responde "402 Invalid Args" al Play.
+        val (set, play) = AvTransportClient.cast(device, source.url, source.name, null, mime)
+        if (set.ok && play.ok) return networkResult(device, source, set, play, source.url)
+        if (AvTransportClient.tvRejectingEverything(device)) {
+            // Apagada o atascada: ni la retransmision serviria.
+            return networkResult(device, source, set, play, source.url)
+        }
+        // La TV vive pero no pudo con el enlace: retransmitir desde el movil.
+        val relayUrl = startRelay(context, source)
+            ?: return networkResult(device, source, set, play, source.url)
+        val (rSet, rPlay) = AvTransportClient.cast(device, relayUrl, source.name, null, mime)
+        if (rSet.ok && rPlay.ok) {
+            Log.i(TAG, "Enviado retransmitido desde el movil: $relayUrl")
+            return networkResult(device, source, rSet, rPlay, relayUrl)
+        }
+        stopRelay()
+        return SendResult(
+            ok = false,
+            message = "El televisor no pudo con el enlace y tampoco con la " +
+                "retransmision desde el movil (${failReason(rSet, rPlay, device)})",
+            url = source.url,
+        )
+    }
+
+    /** Resultado de un envio de red (directo o retransmitido). */
+    private fun networkResult(
+        device: UpnpDevice,
+        source: PlaybackSource.Network,
+        set: AvTransportClient.Result,
+        play: AvTransportClient.Result,
+        url: String,
+    ): SendResult {
+        val ok = set.ok && play.ok
+        return SendResult(
+            ok = ok,
+            message = if (ok) {
+                "Enviado a ${device.friendlyName}: ${source.name}\n" +
+                    "Si en la tele aparece un aviso para permitir la conexion, " +
+                    "aceptalo.\n" +
+                    "El celular queda en silencio y sincronizado: sus botones " +
+                    "(play/pausa/seek) controlan tambien la TV. El boton DLNA " +
+                    "muestra el estado y permite desconectar."
+            } else {
+                "El televisor no acepto la orden (${failReason(set, play, device)})"
+            },
+            url = url,
+        )
+    }
+
+    /**
+     * Arranca el relay de [source] y registra su ruta en el servidor local.
+     * Devuelve la url que recibira la TV (playlist HLS o MP4 con Range).
+     */
+    private fun startRelay(context: Context, source: PlaybackSource.Network): String? {
+        val ip = NetworkUtils.localIpAddress(context) ?: return null
+        if (!server.ensureStarted(context, ip)) return null
+        val started = relay.start(
+            StreamRelay.Source(
+                url = source.url,
+                referer = source.referer,
+                headers = source.headers,
+            ),
+        ) ?: return null
+        activeRelayId = started.id
+        val path = if (started.hls) {
+            "/relay/${started.id}/playlist.m3u8"
+        } else {
+            "/relay/${started.id}/file"
+        }
+        server.addRelayRoute(started.id) { method, routePath, headers, output ->
+            relay.serve(started.id, method, routePath, headers, output)
+        }
+        return server.url(path)
+    }
+
+    /** Para el relay activo (fin de sesion, envio nuevo o fallo). */
+    private fun stopRelay() {
+        val id = activeRelayId ?: return
+        activeRelayId = null
+        server.removeRelayRoute(id)
+        relay.stop(id)
     }
 
     /**
@@ -1144,7 +1237,9 @@ class DlnaUi(private val applicationContext: Context) {
         // ensureStarted; el puerto puede cambiar porque cada envio da al
         // televisor una url nueva. La pausa de la TV NO termina la sesion
         // (onSessionEnded solo llega con STOPPED/NO_MEDIA repetido), asi
-        // que reanudar sigue teniendo servidor.
+        // que reanudar sigue teniendo servidor. El relay (si lo hubo) se
+        // apaga con el: su cache de fragmentos se libera al instante.
+        stopRelay()
         server.stop()
         val activity = currentActivity()
         if (activity == null) {

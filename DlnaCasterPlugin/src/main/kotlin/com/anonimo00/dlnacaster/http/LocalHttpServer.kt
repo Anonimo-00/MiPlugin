@@ -158,6 +158,7 @@ class LocalHttpServer {
             closeSocket()
             routes.clear()
             order.clear()
+            relayRoutes.clear()
         }
     }
 
@@ -182,6 +183,27 @@ class LocalHttpServer {
                 start()
             }
         }
+    }
+
+    /**
+     * Ruta dinamica de retransmision: escribe su propia respuesta HTTP
+     * completa (la genera el [com.anonimo00.dlnacaster.relay.StreamRelay]).
+     */
+    fun interface RelayRoute {
+        fun handle(method: String, path: String, headers: Map<String, String>, output: OutputStream)
+    }
+
+    /** Relays activos: id -> ruta. */
+    private val relayRoutes = ConcurrentHashMap<String, RelayRoute>()
+
+    /** Registra la ruta de un relay de retransmision. */
+    fun addRelayRoute(id: String, route: RelayRoute) {
+        relayRoutes[id] = route
+    }
+
+    /** Olvida la ruta de un relay. */
+    fun removeRelayRoute(id: String) {
+        relayRoutes.remove(id)
     }
 
     /** Atiende una peticion HTTP. */
@@ -223,6 +245,24 @@ class LocalHttpServer {
                 val ctx = context
                 if (path == CATALOG_PATH) {
                     sendCatalog(output, ctx, method == "HEAD")
+                    return
+                }
+                // Retransmision de streams (/relay/<id>/...): la respuesta la
+                // escribe el propio relay (playlist reescrita, segmentos,
+                // llaves o MP4 con Range).
+                if (path.startsWith("/relay/")) {
+                    val relayId = path.removePrefix("/relay/").substringBefore('/')
+                    val route = if (relayId.isNotEmpty()) relayRoutes[relayId] else null
+                    if (route == null) {
+                        Log.w(TAG, "Peticion $method $rawPath -> 404 (relay desconocido)")
+                        sendSimple(
+                            output, 404, "Not Found", "text/plain; charset=utf-8",
+                            "Relay desconocido", headOnly = method == "HEAD",
+                        )
+                    } else {
+                        Log.d(TAG, "Peticion relay $method $path")
+                        route.handle(method, path, headers, output)
+                    }
                     return
                 }
                 // El televisor puede pedir la ruta tal cual se le dio o
