@@ -57,6 +57,7 @@ class PlaylistStore(context: Context) {
 
     fun delete(id: String) = synchronized(lock) {
         write(read().filterNot { it.id == id })
+        invalidateLoadCache()
     }
 
     /** Anade un item al final de la lista. */
@@ -111,6 +112,43 @@ class PlaylistStore(context: Context) {
                     if (position == index) transform(playlist) else playlist
                 },
             )
+            invalidateLoadCache()
+        }
+    }
+
+    /**
+     * CloudStream guarda el resultado de `load()` 10 minutos por
+     * proveedor+url (la cache de `APIRepository`). Si se anade o quita un
+     * item y la lista se reabre dentro de esa ventana, la app ensena datos
+     * antigos y solo un reinicio los limpiaba. Cada mutacion del store
+     * borra por reflejo nuestras entradas de esa cache, asi al reabrir la
+     * lista se ve lo nuevo al instante. Si una version futura de la app
+     * cambia esa estructura interna, se degrada sin daño: la cache
+     * caduca sola a los 10 minutos.
+     */
+    private fun invalidateLoadCache() {
+        runCatching {
+            val repoClass = Class.forName("com.lagradost.cloudstream3.ui.APIRepository")
+            val companion = repoClass.getField("Companion").get(null)
+            val field = companion.javaClass.getDeclaredField("cache")
+            field.isAccessible = true
+            val cache = field.get(companion) as? MutableList<Any?> ?: return
+            synchronized(cache) {
+                // filterNotNull: las entradas nunca son null, pero la lista
+                // es de Any? y el compilador exige descartarlos antes de
+                // tocarlas por reflejo.
+                val stale = cache.filterNotNull().filter { entry ->
+                    runCatching {
+                        val hashField = entry.javaClass.getDeclaredField("hash")
+                        hashField.isAccessible = true
+                        val hash = hashField.get(entry) as? Pair<*, *>
+                        (hash?.second as? String)?.startsWith(PlaylistUrls.BASE) == true
+                    }.getOrDefault(false)
+                }
+                if (stale.isNotEmpty()) cache.removeAll(stale)
+            }
+        }.onFailure {
+            Log.d(TAG, "No se pudo invalidar la cache de carga: ${it.message}")
         }
     }
 
