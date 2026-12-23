@@ -3,6 +3,7 @@
 // `HdfullProvider` no tiene verificador Node porque necesita una cuenta
 // privada. Sus pruebas JVM siguen incluidas en la lista de modulos.
 export const moduleProviders = new Map([
+  ["AutoGestorPlugin", []],
   ["CinecalidadProvider", ["cinecalidad"]],
   ["DlnaCasterPlugin", []],
   ["FlixCornProvider", ["flixcorn"]],
