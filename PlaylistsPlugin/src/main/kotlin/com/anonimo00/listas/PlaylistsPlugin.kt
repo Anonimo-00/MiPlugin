@@ -21,11 +21,15 @@ import com.lagradost.cloudstream3.plugins.Plugin
  * CloudStream ya tiene cargadas. Como el resultado son enlaces normales del
  * reproductor, el boton DLNA de DlnaCaster funciona sobre las listas sin
  * cambios adicionales.
+ *
+ * [WatchedMonitor] marca como vistos los items cuando su reproduccion desde
+ * una lista termina (en la lista y en el contenido original).
  */
 @CloudstreamPlugin
 class PlaylistsPlugin : Plugin() {
 
     private var hook: AddToPlaylistHook? = null
+    private var watchedMonitor: WatchedMonitor? = null
 
     override fun load(context: Context) {
         // `load` puede repetirse si CloudStream recarga el plugin: primero se
@@ -38,6 +42,7 @@ class PlaylistsPlugin : Plugin() {
         // Boton de ajustes del plugin: gestor dedicado de todas las listas.
         openSettings = { ctx -> ListManager.show(ctx, store) }
         hook = AddToPlaylistHook(app, store).also { it.start() }
+        watchedMonitor = WatchedMonitor(app, store).also { it.start() }
     }
 
     override fun beforeUnload() {
@@ -47,6 +52,8 @@ class PlaylistsPlugin : Plugin() {
     private fun detach() {
         hook?.stop()
         hook = null
+        watchedMonitor?.stop()
+        watchedMonitor = null
         openSettings = null
     }
 }

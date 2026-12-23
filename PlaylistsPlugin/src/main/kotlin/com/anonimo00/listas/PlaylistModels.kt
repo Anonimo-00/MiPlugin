@@ -52,6 +52,13 @@ data class PlaylistItem(
     val downloadUri: String? = null,
     /** Portada del contenido, si se conocia al anadirlo (la usa la lista). */
     val posterUrl: String? = null,
+    /** Url de la pagina del contenido (serie o pelicula) del que se anadio
+     *  el item: con ella se calcula el id del episodio original para
+     *  sincronizar el "visto" (los items antigos pueden no tenerla). */
+    val seriesUrl: String? = null,
+    /** Momento en que el item se marco como visto (cuando su reproduccion
+     *  desde la lista termino). Null = sin ver. */
+    val watchedAt: Long? = null,
 )
 
 @JsonIgnoreProperties(ignoreUnknown = true)

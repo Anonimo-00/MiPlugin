@@ -86,6 +86,24 @@ class PlaylistStore(context: Context) {
             playlist.copy(items = items)
         }
 
+    /**
+     * Marca un item como visto (cuando su reproduccion desde la lista
+     * termino). Si ya estaba visto, no cambia nada.
+     */
+    fun markWatched(playlistId: String, itemId: String, at: Long = System.currentTimeMillis()) =
+        mutate(playlistId) { playlist ->
+            playlist.copy(items = playlist.items.map {
+                if (it.id == itemId && it.watchedAt == null) it.copy(watchedAt = at) else it
+            })
+        }
+
+    /** Quita la marca de visto de un item. */
+    fun clearWatched(playlistId: String, itemId: String) = mutate(playlistId) { playlist ->
+        playlist.copy(items = playlist.items.map {
+            if (it.id == itemId && it.watchedAt != null) it.copy(watchedAt = null) else it
+        })
+    }
+
     /** Mueve un item [delta] posiciones (positivo = hacia abajo). */
     fun moveItem(playlistId: String, itemId: String, delta: Int) = mutate(playlistId) { playlist ->
         val items = playlist.items.toMutableList()

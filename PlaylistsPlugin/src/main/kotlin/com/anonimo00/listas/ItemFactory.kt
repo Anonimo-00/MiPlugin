@@ -52,6 +52,7 @@ object ItemFactory {
         episode: Int? = null,
         directUrl: String? = null,
         posterUrl: String? = null,
+        seriesUrl: String? = null,
     ): PlaylistItem = PlaylistItem(
         id = UUID.randomUUID().toString(),
         title = title,
@@ -62,17 +63,23 @@ object ItemFactory {
         episode = episode,
         directUrl = directUrl,
         posterUrl = posterUrl,
+        seriesUrl = seriesUrl,
     )
 
     /**
      * Items de una serie en el orden de la lista: solo los episodios con url
      * utilizable, con un título legible aunque el episode venga sin nombre.
+     *
+     * [seriesUrl] es la pagina del contenido (la serie) de la que salen los
+     * episodios: se guarda para poder sincronizar el "visto" con el
+     * contenido original.
      */
     fun itemsFromEpisodes(
         episodes: List<EpisodeData>,
         site: String,
         fallbackTitle: String,
         tvType: String?,
+        seriesUrl: String? = null,
     ): List<PlaylistItem> = episodes
         .filter { it.data.isNotBlank() }
         .map { episode ->
@@ -87,6 +94,41 @@ object ItemFactory {
                 season = episode.season,
                 episode = episode.episode,
                 posterUrl = episode.posterUrl,
+                seriesUrl = seriesUrl,
             )
         }
+
+    /**
+     * Etiqueta que se muestra en la lista para un item.
+     *
+     * Los proveedores suelen nombrar los episodios con una numeración
+     * corrida ("Episodio 5", "Trinity Temporada 1 Capítulo 1") que dentro de
+     * una lista no aporta nada. La etiqueta preferida es el codigo
+     * temporada/episodio ("T1E2"), conservando el nombre solo cuando ademas
+     * informa (un titulo real del capitulo). Las peliculas se muestran con
+     * su nombre.
+     */
+    fun displayLabel(item: PlaylistItem): String {
+        val title = item.title.trim()
+        if (item.kind == ItemKind.PELICULA) return title.ifBlank { item.kind.label }
+        if (item.kind == ItemKind.ESPECIAL) return title.ifBlank { item.kind.label }
+        val season = item.season
+        val episode = item.episode
+        if (season == null || episode == null) return title.ifBlank { item.kind.label }
+        val code = "T${season}E${episode}"
+        if (title.isEmpty()) return code
+        // El titulo ya trae un codigo (p.ej. el "Serie T1E5" de reserva) o es
+        // una numeración corrida del site: el codigo basta.
+        if (CODE_IN_TITLE.containsMatchIn(title)) return code
+        if (REDUNDANT_EPISODE_NAME.containsMatchIn(title)) return code
+        return "$code — $title"
+    }
+
+    /** Un codigo "T<number>E<number>" suelto dentro del titulo. */
+    private val CODE_IN_TITLE = Regex("""\bT\d+E\d+\b""", RegexOption.IGNORE_CASE)
+
+    /** Nombres de episodio que solo numeran ("Episodio 5", "Capítulo 12"...). */
+    private val REDUNDANT_EPISODE_NAME = Regex(
+        """(?i)\b(episode|episodio|cap[ií]tulo|chapter)\s*\.?\s*\d+""",
+    )
 }

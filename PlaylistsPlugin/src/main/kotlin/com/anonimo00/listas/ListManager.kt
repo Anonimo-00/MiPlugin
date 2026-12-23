@@ -109,8 +109,10 @@ object ListManager {
 
     private fun showItemsMenu(context: Context, store: PlaylistStore, playlist: Playlist) {
         val fresh = store.get(playlist.id) ?: playlist
-        val labels = fresh.items.mapIndexed { i, item -> "${i + 1}. ${item.title}" }
-            .toMutableList()
+        val labels = fresh.items.mapIndexed { i, item ->
+            "${i + 1}. ${ItemFactory.displayLabel(item)}" +
+                (if (item.watchedAt != null) "  ✓" else "")
+        }.toMutableList()
         labels += "Volver"
         AlertDialog.Builder(context)
             .setTitle("Elementos de \"${fresh.name}\"")
@@ -138,14 +140,21 @@ object ListManager {
         labels += "Borrar"
         labels += "Volver"
         AlertDialog.Builder(context)
-            .setTitle(item.title)
-            .setMessage(item.kind.label)
+            .setTitle(ItemFactory.displayLabel(item))
+            .setMessage(
+                item.kind.label + (if (item.watchedAt != null) " · Visto" else ""),
+            )
             .setItems(labels.toTypedArray()) { _, which ->
                 val action = labels[which]
                 when (action) {
                     "Subir" -> store.moveItem(playlist.id, item.id, -1)
                     "Bajar" -> store.moveItem(playlist.id, item.id, 1)
-                    "Borrar" -> store.removeItem(playlist.id, item.id)
+                    "Borrar" -> {
+                        // Al quitar el item se va su marca de visto, tambien
+                        // la del contenido original (pedido explicito).
+                        WatchedSync.onItemRemoved(playlist, item, index)
+                        store.removeItem(playlist.id, item.id)
+                    }
                 }
                 if (action == "Volver") {
                     showItemsMenu(context, store, playlist)
