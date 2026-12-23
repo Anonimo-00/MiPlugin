@@ -6,6 +6,30 @@ workflow de publicación (no se edita a mano).
 
 ---
 
+## 2026-12-22 (octava entrega) — Plugin nuevo: AutoGestor (borrar vistos + predescarga, configurable)
+
+### Añadido
+
+- **AutoGestor**: gestor automatico de descargas configurable por separado en
+  dos reglas:
+  - **Borrado de episodios vistos**: al instante tras terminarlos, o
+    conservando los ultimos N (para poder volver atras si se pierden en la
+    historia). Es una operacion local: funciona **sin internet**.
+  - **Predescarga**: encola automaticamente los N siguientes episodios de la
+    serie (1-3) mientras se ve el actual. Solo se lanza **con internet**,
+    nunca repite lo que ya esta descargado o en cola, y los enlaces los
+    resuelve la propia app al bajarlos (se encola la referencia, no una
+    copia del enlace).
+  - Cada regla tiene su opcion de **desactivar**; el historial de vistos se
+    puede olvidar desde los ajustes del plugin.
+  - Vigila el reproductor por reflexion (la misma tecnica ya probada del
+    plugin DLNA) y borra/encola con las APIs publicas del gestor de
+    descargas de CloudStream: todo queda visible en su pestana de
+    descargas. La formula de ids de episodio se valida contra el episodio
+    actual antes de encolar (si no cuadra, no arriesga).
+
+---
+
 ## 2026-12-22 (séptima entrega) — Las listas se ven actualizadas sin reiniciar la app (v100)
 
 ### Corregido
