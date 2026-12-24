@@ -11,6 +11,8 @@ internal data class VoeSources(
     val source: String?,
     /** MP4 directo (`direct_access_url`). */
     val directAccessUrl: String?,
+    /** Nombres de los campos del JSON descifrado (solo diagnostico). */
+    val fields: List<String> = emptyList(),
 )
 
 /**
@@ -67,7 +69,7 @@ internal object Voe {
         }.getOrNull() ?: return null
         val source = decoded.get("source")?.asText()?.takeIf { it.isNotBlank() }
         val mp4 = decoded.get("direct_access_url")?.asText()?.takeIf { it.isNotBlank() }
-        return VoeSources(source, mp4)
+        return VoeSources(source, mp4, decoded.fieldNames().asSequence().toList())
     }
 
     /** Decodifica base64 estandar aunque le falte el relleno `=`. */

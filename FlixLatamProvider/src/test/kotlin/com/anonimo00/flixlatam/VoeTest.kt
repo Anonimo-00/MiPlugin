@@ -38,6 +38,10 @@ class VoeTest {
             "Falta el MP4 directo de Voe: ${sources.directAccessUrl}",
             sources.directAccessUrl.orEmpty().contains("y551blfh7zeq_n.mp4"),
         )
+        assertTrue(
+            "El diagnostico de Voe no incluye los campos del JSON: ${sources.fields}",
+            sources.fields.contains("direct_access_url") && sources.fields.contains("source"),
+        )
     }
 
     @Test

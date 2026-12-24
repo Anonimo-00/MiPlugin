@@ -3,6 +3,7 @@ package com.anonimo00.sololatino
 import android.webkit.CookieManager
 import com.anonimo00.shared.PackedPlayer
 import com.anonimo00.shared.Voe
+import com.anonimo00.shared.VoeSources
 import com.lagradost.cloudstream3.utils.getAndUnpack
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -149,6 +150,9 @@ internal object SoloLatinoStream {
      */
     private const val VOE_WAIT_MS = 35_000L
 
+    /** Recargas permitidas cuando Voe entrega el payload sin MP4 directo. */
+    private const val VOE_MAX_RELOADS = 2
+
     /** Origen cuyo referer espera el CDN de Voe para el stream. */
     private const val VOE_HOME = "https://voe.sx/"
 
@@ -180,6 +184,8 @@ internal object SoloLatinoStream {
         val deadline = System.currentTimeMillis() + VOE_WAIT_MS
         var lastDiag = 0L
         var lastClick = 0L
+        var reloads = 0
+        var fallback: List<SoloLatinoLink>? = null
         while (System.currentTimeMillis() < deadline) {
             // El DOM manda sobre las peticiones interceptadas: al cargar su
             // reproductor Voe pide el HLS, y si se devolviera solo ese enlace
@@ -187,8 +193,34 @@ internal object SoloLatinoStream {
             val dom = SoloLatinoWeb.currentDom()
             val encrypted = Voe.payload(dom)
             if (encrypted != null) {
-                val links = decryptVoe(name, encrypted)
-                if (links.isNotEmpty()) {
+                val decoded = Voe.decrypt(encrypted)
+                val links = decoded?.let { decryptVoe(name, it) }.orEmpty()
+                if (decoded != null && links.isNotEmpty()) {
+                    val hasMp4 = links.any { it.kind == SoloLatinoKind.MP4 }
+                    // A veces el servidor entrega una variante del payload sin
+                    // `direct_access_url` (solo HLS), que CloudStream no puede
+                    // descargar. Se guarda como reserva y se recarga Voe unas
+                    // pocas veces por si la siguiente respuesta trae el MP4.
+                    val remaining = deadline - System.currentTimeMillis()
+                    if (!hasMp4 && reloads < VOE_MAX_RELOADS && remaining > 8_000L) {
+                        fallback = links
+                        reloads++
+                        android.util.Log.w(
+                            SoloLatinoWeb.TAG,
+                            "Voe sin MP4 (claves=${decoded.fields}); " +
+                                "recarga $reloads/$VOE_MAX_RELOADS",
+                        )
+                        lastClick = 0L
+                        SoloLatinoWeb.reload(playerUrl, headers, LOAD_TIMEOUT_MS)
+                        continue
+                    }
+                    if (!hasMp4) {
+                        android.util.Log.w(
+                            SoloLatinoWeb.TAG,
+                            "Voe sin MP4 tras $reloads recargas " +
+                                "(claves=${decoded.fields}): solo HLS",
+                        )
+                    }
                     android.util.Log.d(SoloLatinoWeb.TAG, "Voe resuelto en el navegador ($name)")
                     return keepWorking(links)
                 }
@@ -227,15 +259,14 @@ internal object SoloLatinoStream {
             SoloLatinoWeb.TAG,
             "El reto de Voe no dejo fuentes utilizables: $playerUrl",
         )
-        return emptyList()
+        return fallback?.let { keepWorking(it) }.orEmpty()
     }
 
     /**
      * Descifra el payload de Voe con la receta compartida y devuelve sus
      * fuentes: `source` (HLS) y `direct_access_url` (MP4).
      */
-    private fun decryptVoe(name: String, encrypted: String): List<SoloLatinoLink> {
-        val decoded = Voe.decrypt(encrypted) ?: return emptyList()
+    private fun decryptVoe(name: String, decoded: VoeSources): List<SoloLatinoLink> {
         val headers = voeHeaders()
         val links = mutableListOf<SoloLatinoLink>()
         decoded.source?.let {
