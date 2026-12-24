@@ -65,6 +65,9 @@ internal object FlixLatamWeb {
     /** Tiempo maximo esperando a que Voe supere el reto y publique su JSON. */
     private const val VOE_WAIT_MS = 20_000L
 
+    /** Recargas permitidas cuando Voe entrega el payload sin MP4 directo. */
+    private const val VOE_MAX_RELOADS = 2
+
     /** Fuentes del reproductor Voe. */
     internal data class VoeStreams(val source: String?, val mp4: String?)
 
@@ -155,6 +158,46 @@ internal object FlixLatamWeb {
     }
 
     /**
+     * Recarga [url] aunque ya sea la pagina cargada y espera a que el
+     * documento sea nuevo (`performance.timeOrigin` distinto).
+     */
+    internal suspend fun reload(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        timeoutMs: Long = LOAD_TIMEOUT_MS,
+    ): Boolean {
+        synchronized(interceptedStreams) { interceptedStreams.clear() }
+        val web = ensureView()
+        val started = System.currentTimeMillis()
+        val previousDoc = decode(evalRaw("String(performance.timeOrigin||0)"))
+        withContext(Dispatchers.Main) {
+            web.loadUrl(url, headers)
+        }
+        val deadline = started + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            delay(150)
+            val state = decode(
+                evalRaw(
+                    "String(performance.timeOrigin||0)" +
+                        "String.fromCharCode(1)+location.href" +
+                        "String.fromCharCode(1)+document.readyState",
+                ),
+            )
+            val parts = state.split('\u0001')
+            if (parts.size < 3) continue
+            val docId = parts[0]
+            val ready = parts[2]
+            val parsed = ready == "interactive" || ready == "complete"
+            if (parsed && docId.isNotBlank() && docId != previousDoc) {
+                Log.d(TAG, "reload ok (${System.currentTimeMillis() - started} ms): $url")
+                return true
+            }
+        }
+        Log.w(TAG, "reload timeout (${System.currentTimeMillis() - started} ms): $url")
+        return false
+    }
+
+    /**
      * Espera el playlist y devuelve las URLs .m3u8 encontradas.
      *
      * Sondea el DOM y las peticiones de red interceptadas hasta que aparece al
@@ -196,12 +239,37 @@ internal object FlixLatamWeb {
         if (!load(playerUrl, headers, LOAD_TIMEOUT_MS)) return null
         val deadline = System.currentTimeMillis() + VOE_WAIT_MS
         var lastClick = 0L
+        var reloads = 0
+        var fallback: VoeStreams? = null
         while (System.currentTimeMillis() < deadline) {
             val dom = currentDom()
             val encrypted = Voe.payload(dom)
             if (encrypted != null) {
                 val decoded = Voe.decrypt(encrypted)
                 if (decoded != null && (decoded.source != null || decoded.directAccessUrl != null)) {
+                    val remaining = deadline - System.currentTimeMillis()
+                    // Si el payload no trae el MP4 directo (`direct_access_url`),
+                    // solo queda HLS fMP4, que CloudStream no puede descargar.
+                    // Se recarga un par de veces por si llega la variante completa.
+                    if (decoded.directAccessUrl == null && reloads < VOE_MAX_RELOADS && remaining > 8_000L) {
+                        fallback = VoeStreams(decoded.source, decoded.directAccessUrl)
+                        reloads++
+                        Log.w(
+                            TAG,
+                            "Voe sin MP4 (claves=${decoded.fields}); " +
+                                "recarga $reloads/$VOE_MAX_RELOADS",
+                        )
+                        lastClick = 0L
+                        reload(playerUrl, headers, LOAD_TIMEOUT_MS)
+                        continue
+                    }
+                    if (decoded.directAccessUrl == null) {
+                        Log.w(
+                            TAG,
+                            "Voe sin MP4 tras $reloads recargas " +
+                                "(claves=${decoded.fields}): solo HLS",
+                        )
+                    }
                     Log.d(TAG, "Voe resuelto en el navegador: $playerUrl")
                     return VoeStreams(decoded.source, decoded.directAccessUrl)
                 }
@@ -214,7 +282,7 @@ internal object FlixLatamWeb {
             delay(500L)
         }
         Log.w(TAG, "Voe no publico fuentes: $playerUrl")
-        return null
+        return fallback
     }
 
     /** Marca el checkbox del reto Altcha (tambien si vive en un shadow DOM). */

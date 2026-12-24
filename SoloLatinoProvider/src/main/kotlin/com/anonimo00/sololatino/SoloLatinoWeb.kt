@@ -884,6 +884,54 @@ internal object SoloLatinoWeb {
         return false
     }
 
+    /**
+     * Recarga [url] aunque sea la misma pagina que ya esta cargada y espera a
+     * que el documento sea nuevo (`performance.timeOrigin` distinto).
+     *
+     * Se usa cuando el payload de Voe llega sin el MP4 directo: una recarga
+     * puede devolver la variante completa del reproductor.
+     */
+    internal suspend fun reload(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        timeoutMs: Long = LOAD_TIMEOUT_MS,
+    ): Boolean {
+        val web = ensureView()
+        val started = System.currentTimeMillis()
+        val previousDoc = runCatching {
+            decode(evalRaw("String(performance.timeOrigin||0)"))
+        }.getOrNull().orEmpty()
+        withContext(Dispatchers.Main) {
+            web.loadUrl(url, headersForNavigation(headers))
+        }
+        val deadline = started + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            delay(150)
+            val state = runCatching {
+                decode(
+                    evalRaw(
+                        "String(performance.timeOrigin||0)+" +
+                            "String.fromCharCode(1)+location.href+" +
+                            "String.fromCharCode(1)+document.readyState",
+                    ),
+                )
+            }.getOrNull().orEmpty()
+            val parts = state.split('\u0001')
+            if (parts.size < 3) continue
+            val docId = parts[0]
+            val href = parts[1]
+            val ready = parts[2]
+            val parsed = ready == "interactive" || ready == "complete"
+            if (parsed && docId.isNotBlank() && docId != previousDoc) {
+                origin = originOf(href)
+                Log.d(TAG, "reload ok (${System.currentTimeMillis() - started} ms): $url")
+                return true
+            }
+        }
+        Log.w(TAG, "reload timeout (${System.currentTimeMillis() - started} ms): $url")
+        return false
+    }
+
     /** Url de la pagina que hay cargada ahora mismo. */
     internal suspend fun pageUrl(): String =
         runCatching { decode(evalRaw("location.href")) }.getOrNull().orEmpty()
