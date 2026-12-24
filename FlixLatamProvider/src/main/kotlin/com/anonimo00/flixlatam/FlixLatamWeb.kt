@@ -14,6 +14,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.anonimo00.shared.Voe
 import com.lagradost.cloudstream3.CloudStreamApp
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -50,11 +51,22 @@ import org.json.JSONTokener
 internal object FlixLatamWeb {
     private const val TAG = "FlixLatam"
 
+    /** User-agent del WebView; el CDN de Voe lo exige al pedir el MP4. */
+    internal const val USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 13; moto g52) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
+
     /** Timeout para cargar una pagina del reproductor. */
     private const val LOAD_TIMEOUT_MS = 15_000L
 
     /** Tiempo maximo esperando a que el player pida el playlist (.m3u8). */
     private const val WAIT_M3U8_MS = 10_000L
+
+    /** Tiempo maximo esperando a que Voe supere el reto y publique su JSON. */
+    private const val VOE_WAIT_MS = 20_000L
+
+    /** Fuentes del reproductor Voe. */
+    internal data class VoeStreams(val source: String?, val mp4: String?)
 
     /** Timeout de cada `evaluateJavascript`: si el renderer se queda colgado
      *  (reto de Cloudflare) no se deja colgar la resolucion entera. */
@@ -167,6 +179,59 @@ internal object FlixLatamWeb {
         return found.toList()
     }
 
+    /**
+     * Resuelve un reproductor Voe (`voe.sx/e/...`).
+     *
+     * Voe redirige a un dominio espejo y protege el acceso con un reto
+     * Altcha: el widget no empieza la prueba de trabajo hasta que se marca su
+     * checkbox, y al verificarse envia un formulario que lleva a la pagina
+     * final. Esa pagina guarda las fuentes cifradas en un
+     * `script[type=application/json]` (ver [Voe]).
+     */
+    internal suspend fun resolveVoe(
+        playerUrl: String,
+        referer: String? = null,
+    ): VoeStreams? {
+        val headers = if (!referer.isNullOrBlank()) mapOf("Referer" to referer) else emptyMap()
+        if (!load(playerUrl, headers, LOAD_TIMEOUT_MS)) return null
+        val deadline = System.currentTimeMillis() + VOE_WAIT_MS
+        var lastClick = 0L
+        while (System.currentTimeMillis() < deadline) {
+            val dom = currentDom()
+            val encrypted = Voe.payload(dom)
+            if (encrypted != null) {
+                val decoded = Voe.decrypt(encrypted)
+                if (decoded != null && (decoded.source != null || decoded.directAccessUrl != null)) {
+                    Log.d(TAG, "Voe resuelto en el navegador: $playerUrl")
+                    return VoeStreams(decoded.source, decoded.directAccessUrl)
+                }
+            }
+            val now = System.currentTimeMillis()
+            if (dom.contains("altcha", ignoreCase = true) && now - lastClick > 2_000L) {
+                lastClick = now
+                runCatching { clickAltcha() }
+            }
+            delay(500L)
+        }
+        Log.w(TAG, "Voe no publico fuentes: $playerUrl")
+        return null
+    }
+
+    /** Marca el checkbox del reto Altcha (tambien si vive en un shadow DOM). */
+    private suspend fun clickAltcha() {
+        val script =
+            """(function(){""" +
+                """function find(root){""" +
+                """var cb=root.querySelector&&root.querySelector('input[type="checkbox"]');""" +
+                """if(cb)return cb;""" +
+                """var all=root.querySelectorAll?root.querySelectorAll('*'):[];""" +
+                """for(var i=0;i<all.length;i++){if(all[i].shadowRoot){var f=find(all[i].shadowRoot);if(f)return f;}}""" +
+                """return null;}""" +
+                """var cb=find(document);if(cb){cb.click();return 'clicked';}return 'none';""" +
+                """})()"""
+        decode(evalRaw(script))
+    }
+
     /** Junta los .m3u8 del DOM y de las peticiones interceptadas. */
     private suspend fun collectM3u8(found: MutableSet<String>) {
         val dom = currentDom()
@@ -234,7 +299,7 @@ internal object FlixLatamWeb {
         val web = WebView(appContext())
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
-        web.settings.userAgentString = "Mozilla/5.0 (Linux; Android 13; moto g52) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
+        web.settings.userAgentString = USER_AGENT
         web.settings.blockNetworkImage = true
         web.settings.loadsImagesAutomatically = false
         web.settings.cacheMode = WebSettings.LOAD_NO_CACHE

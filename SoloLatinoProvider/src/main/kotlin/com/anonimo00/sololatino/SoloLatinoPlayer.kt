@@ -354,15 +354,19 @@ internal object SoloLatinoPlayer {
 
         val links = LinkedHashMap<String, SoloLatinoLink>()
         // Vidhide y Streamwish se abren en el navegador: a veces dejan un HLS
-        // directo en el DOM. Si no sacan nada, se dejan como EMBED para que
-        // CloudStream los resuelva con su extractor.
+        // directo en el DOM. Voe se resuelve siempre que este disponible
+        // aunque Vidhide ya haya dado su HLS: es el unico que entrega un MP4
+        // progresivo (`direct_access_url`), y CloudStream no puede descargar
+        // el HLS fMP4 con audio separado de Vidhide. Si no sacan nada, se
+        // dejan como EMBED para que CloudStream los resuelva con su extractor.
         for (server in servers.filter {
             isVidhide(it.name) || isStreamwish(it.name) || isVoe(it.name)
         }) {
+            val hasDirect = links.values.any { it.kind != SoloLatinoKind.EMBED }
             // Con un enlace directo ya no hace falta abrir mas reproductores en
-            // el navegador (cada uno puede tardar decenas de segundos): los
-            // demas se dejan como EMBED por si el directo falla.
-            if (links.values.none { it.kind != SoloLatinoKind.EMBED }) {
+            // el navegador (cada uno puede tardar decenas de segundos), salvo
+            // Voe para conseguir el MP4 descargable.
+            if (!hasDirect || isVoe(server.name)) {
                 val direct = SoloLatinoStream.resolve(server.name, server.url, server.referer)
                 for (link in direct) {
                     links.putIfAbsent(link.url, link)

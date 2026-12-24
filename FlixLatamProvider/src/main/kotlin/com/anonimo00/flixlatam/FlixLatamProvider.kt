@@ -202,10 +202,17 @@ class FlixLatamProvider : MainAPI() {
         }
         for (link in linksToEmit) {
             if (link.direct) {
-                // El dominio rotado ya se ha resuelto hasta el HLS. Se entrega
-                // directamente, con el Referer y el user-agent que pide el CDN.
+                // El dominio rotado ya se ha resuelto hasta el HLS o el MP4.
+                // Se entrega directamente, con el Referer y el user-agent que
+                // pide el CDN. El MP4 (Voe) es el unico enlace descargable
+                // tal cual por CloudStream.
+                val type = if (link.isMp4) {
+                    ExtractorLinkType.VIDEO
+                } else {
+                    ExtractorLinkType.M3U8
+                }
                 linkCallback.invoke(
-                    newExtractorLink(link.name, link.name, link.url, ExtractorLinkType.M3U8) {
+                    newExtractorLink(link.name, link.name, link.url, type) {
                         this.referer = link.referer
                         this.headers = link.headers
                     },

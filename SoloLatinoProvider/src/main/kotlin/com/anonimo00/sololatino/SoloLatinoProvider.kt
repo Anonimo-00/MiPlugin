@@ -2,6 +2,7 @@ package com.anonimo00.sololatino
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.databind.JsonNode
+import com.anonimo00.shared.LinkFilter
 import com.anonimo00.shared.SearchHelper
 import com.anonimo00.shared.newContentLoadResponse
 import com.anonimo00.shared.newContentSearchResponse
@@ -344,7 +345,12 @@ class SoloLatinoProvider : MainAPI() {
         // externos en el navegador y saca la playlist), se entrega tal cual:
         // los extractores de CloudStream con estos reproductores fallan y
         // dejan la descarga sin enlaces.
-        val direct = links.filter { it.kind != SoloLatinoKind.EMBED }
+        val direct = LinkFilter.prioritize(
+            links.filter { it.kind != SoloLatinoKind.EMBED },
+            nameOf = { it.name },
+            urlOf = { it.url },
+            preferMp4ForDownload = true,
+        )
         if (direct.isNotEmpty()) {
             for (link in direct) {
                 callback.invoke(
