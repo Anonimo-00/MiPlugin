@@ -13,9 +13,11 @@ internal data class FlixLatamLink(
     val url: String,
     /** Pagina que reproduce el enlace (los extractores de CloudStream la usan como referer). */
     val referer: String,
-    /** true si la URL ya es una playlist HLS resuelta. */
+    /** true si la URL ya es un enlace resuelto (playlist HLS o MP4 directo). */
     val direct: Boolean = false,
-    /** Cabeceras necesarias para pedir la playlist. */
+    /** true si [url] es un MP4 progresivo real (descargable tal cual). */
+    val isMp4: Boolean = false,
+    /** Cabeceras necesarias para pedir el enlace. */
     val headers: Map<String, String> = emptyMap(),
 )
 
@@ -34,6 +36,14 @@ internal data class FlixLatamLink(
  */
 internal object FlixLatamPlayer {
     private const val BASE = "https://flixlatam.com"
+
+    /** Origen que el CDN de Voe espera como Referer/Origin. */
+    private const val VOES_HOME = "https://voe.sx/"
+
+    /** true si el servidor es un reproductor Voe. */
+    private fun isVoe(name: String, url: String): Boolean =
+        name.contains("voe", ignoreCase = true) ||
+            url.contains("voe.sx", ignoreCase = true)
 
     /** Id del contenido en el formato antiguo (`embed.php?customid=<id>`). */
     private val CUSTOM_ID_REGEX = Regex("""customid=([^&"']+)""")
@@ -174,6 +184,55 @@ internal object FlixLatamPlayer {
             pending.addAll(stillPending)
         }
 
+        // Voe se resuelve en el navegador aunque ya haya HLS de Vidhide: su
+        // `direct_access_url` es un MP4 progresivo que CloudStream si puede
+        // descargar (el HLS fMP4 con audio separado de Vidhide no).
+        val voeServers = pending.filter { isVoe(it.name, it.url) }
+        val resolvedVoe = HashSet<com.anonimo00.shared.EmbedLink>()
+        for (server in voeServers) {
+            val voe = try {
+                FlixLatamWeb.resolveVoe(server.url, server.referer)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("FlixLatam", "Fallo al resolver Voe ${server.url}: ${e.message}")
+                null
+            }
+            if (voe == null || (voe.source == null && voe.mp4 == null)) continue
+            resolvedVoe.add(server)
+            val headers = mapOf(
+                "Referer" to VOES_HOME,
+                "Origin" to VOES_HOME,
+                "User-Agent" to FlixLatamWeb.USER_AGENT,
+            )
+            voe.source?.let { url ->
+                links.putIfAbsent(
+                    url,
+                    FlixLatamLink(
+                        name = "${server.name} [Voe]",
+                        url = url,
+                        referer = VOES_HOME,
+                        direct = true,
+                        headers = headers,
+                    ),
+                )
+            }
+            voe.mp4?.let { url ->
+                links.putIfAbsent(
+                    url,
+                    FlixLatamLink(
+                        name = "${server.name} [Voe]",
+                        url = url,
+                        referer = VOES_HOME,
+                        direct = true,
+                        isMp4 = true,
+                        headers = headers,
+                    ),
+                )
+            }
+        }
+        pending.removeAll(resolvedVoe)
+
         // Si el JavaScript no se pudo leer, se entrega el enlace original:
         // lo pueden resolver los extractores de CloudStream.
         for (server in pending) {
@@ -239,7 +298,6 @@ internal object FlixLatamPlayer {
         "dhtpre.com",
         "vidhide.com",
         "vidhidepro.com",
-        "voe.sx",
         "hglink.to",
     )
 }

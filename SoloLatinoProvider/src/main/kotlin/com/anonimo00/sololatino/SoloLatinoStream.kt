@@ -1,16 +1,14 @@
 package com.anonimo00.sololatino
 
-import android.util.Base64
 import android.webkit.CookieManager
 import com.anonimo00.shared.PackedPlayer
+import com.anonimo00.shared.Voe
 import com.lagradost.cloudstream3.utils.getAndUnpack
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONObject
-import org.jsoup.Jsoup
 import java.net.URI
 
 /**
@@ -181,16 +179,13 @@ internal object SoloLatinoStream {
         }
         val deadline = System.currentTimeMillis() + VOE_WAIT_MS
         var lastDiag = 0L
+        var lastClick = 0L
         while (System.currentTimeMillis() < deadline) {
-            // El reproductor tambien puede publicar la playlist por JS.
-            val intercepted = SoloLatinoWeb.interceptedStream
-            if (!intercepted.isNullOrBlank()) {
-                return keepWorking(
-                    listOf(interceptedLink(name, intercepted, SoloLatinoWeb.pageUrl())),
-                )
-            }
+            // El DOM manda sobre las peticiones interceptadas: al cargar su
+            // reproductor Voe pide el HLS, y si se devolviera solo ese enlace
+            // se perderia el MP4 de `direct_access_url`.
             val dom = SoloLatinoWeb.currentDom()
-            val encrypted = voePayload(dom)
+            val encrypted = Voe.payload(dom)
             if (encrypted != null) {
                 val links = decryptVoe(name, encrypted)
                 if (links.isNotEmpty()) {
@@ -198,10 +193,24 @@ internal object SoloLatinoStream {
                     return keepWorking(links)
                 }
             }
+            // El reproductor tambien puede publicar la playlist por JS.
+            val intercepted = SoloLatinoWeb.interceptedStream
+            if (!intercepted.isNullOrBlank()) {
+                return keepWorking(
+                    listOf(interceptedLink(name, intercepted, SoloLatinoWeb.pageUrl())),
+                )
+            }
+            // El reto Altcha no se resuelve solo: su checkbox hay que
+            // marcarlo. Sin este clic la pagina se queda en "Confirme que es
+            // humano" para siempre y el payload cifrado nunca aparece.
+            val now = System.currentTimeMillis()
+            if (dom.contains("altcha", ignoreCase = true) && now - lastClick > 2_000L) {
+                lastClick = now
+                runCatching { SoloLatinoWeb.evalAsync(CLICK_ALTCHA_JS) }
+            }
             // Diagnostico (cada ~6 s): donde se atasca el reto. Sin esto no
             // se distingue "el WebView no paso el Altcha" de "paso y la
             // pagina final no trajo el payload".
-            val now = System.currentTimeMillis()
             if (now - lastDiag > 6_000L) {
                 lastDiag = now
                 val url = runCatching { SoloLatinoWeb.pageUrl() }.getOrNull().orEmpty()
@@ -222,57 +231,37 @@ internal object SoloLatinoStream {
     }
 
     /**
-     * Contenido cifrado del `script[type=application/json]` de Voe: la
-     * pagina lo guarda como `["<datos>"]`.
-     */
-    private fun voePayload(dom: String): String? {
-        if (dom.isBlank()) return null
-        val data = runCatching {
-            Jsoup.parse(dom).selectFirst("script[type=application/json]")
-                ?.data()?.trim().orEmpty()
-        }.getOrNull().orEmpty()
-        if (!data.contains("[\"")) return null
-        return data.substringAfter("[\"").substringBeforeLast("\"]")
-            .takeIf { it.isNotBlank() }
-    }
-
-    /** Patrones que separan las partes del payload en la receta rot13. */
-    private val VOE_PATTERNS = listOf("@$", "^^", "~@", "%?", "*~", "!!", "#&")
-
-    /**
-     * Descifra el payload de Voe con la misma receta que el extractor de
-     * CloudStream: rot13, sustitucion de patrones, base64, desplazamiento
-     * de caracteres (-3), reves y base64 otra vez. El resultado es un JSON
-     * con `source` (HLS) o `direct_access_url` (MP4).
+     * Descifra el payload de Voe con la receta compartida y devuelve sus
+     * fuentes: `source` (HLS) y `direct_access_url` (MP4).
      */
     private fun decryptVoe(name: String, encrypted: String): List<SoloLatinoLink> {
-        val decoded = runCatching {
-            val rot = encrypted.map { c ->
-                when {
-                    c in 'A'..'Z' -> ((c - 'A' + 13) % 26 + 'A'.code).toChar()
-                    c in 'a'..'z' -> ((c - 'a' + 13) % 26 + 'a'.code).toChar()
-                    else -> c
-                }
-            }.joinToString("")
-            val patterned = VOE_PATTERNS.fold(rot) { acc, pattern -> acc.replace(pattern, "_") }
-            val first = Base64.decode(patterned.replace("_", ""), Base64.DEFAULT)
-            val shifted = ByteArray(first.size) { i -> (first[i].toInt() - 3).toByte() }
-            val second = Base64.decode(
-                String(shifted.reversedArray(), Charsets.US_ASCII),
-                Base64.DEFAULT,
-            )
-            JSONObject(String(second, Charsets.UTF_8))
-        }.getOrNull() ?: return emptyList()
+        val decoded = Voe.decrypt(encrypted) ?: return emptyList()
         val headers = voeHeaders()
         val links = mutableListOf<SoloLatinoLink>()
-        decoded.optString("source").takeIf { it.isNotBlank() }?.let {
+        decoded.source?.let {
             links += SoloLatinoLink(name, it, SoloLatinoKind.HLS, referer = VOE_HOME, headers = headers)
         }
-        decoded.optString("direct_access_url").takeIf { it.isNotBlank() }?.let {
+        decoded.directAccessUrl?.let {
             links += SoloLatinoLink(name, it, SoloLatinoKind.MP4, referer = VOE_HOME, headers = headers)
         }
         return links
     }
+
+    /**
+     * Marca el checkbox del reto Altcha de Voe. El widget no arranca la
+     * prueba de trabajo hasta recibir el clic; al verificarse, su propio
+     * script envia el formulario y carga la pagina final.
+     */
+    private const val CLICK_ALTCHA_JS =
+        """(function(){""" +
+            """function find(root){""" +
+            """var cb=root.querySelector&&root.querySelector('input[type="checkbox"]');""" +
+            """if(cb)return cb;""" +
+            """var all=root.querySelectorAll?root.querySelectorAll('*'):[];""" +
+            """for(var i=0;i<all.length;i++){if(all[i].shadowRoot){var f=find(all[i].shadowRoot);if(f)return f;}}""" +
+            """return null;}""" +
+            """var cb=find(document);if(cb){cb.click();return 'clicked';}return 'none';""" +
+            """})()"""
 
     /** Cabeceras que el CDN de Voe espera para el stream. */
     private fun voeHeaders(): Map<String, String> = mapOf(
@@ -429,8 +418,14 @@ internal object SoloLatinoStream {
      */
     private suspend fun keepWorking(links: List<SoloLatinoLink>): List<SoloLatinoLink> {
         if (links.size <= 1) return links
+        // El MP4 de Voe puede pesar cientos de MB: un GET de comprobacion se
+        // quedaria descargandolo y el timeout lo descartaria, justo el enlace
+        // que interesa. Los MP4 se conservan siempre; solo se comprueba el HLS.
+        val toCheck = links.filter { it.kind != SoloLatinoKind.MP4 }
+        val alwaysKeep = links.filter { it.kind == SoloLatinoKind.MP4 }
+        if (toCheck.isEmpty()) return links
         val results = coroutineScope {
-            links.map { link ->
+            toCheck.map { link ->
                 async {
                     val ok = withTimeoutOrNull(VERIFY_TIMEOUT_MS) {
                         runCatching {
@@ -445,13 +440,13 @@ internal object SoloLatinoStream {
             }.awaitAll()
         }
         val working = results.filter { it.second }.map { it.first }
-        if (working.size != links.size) {
+        if (working.size != toCheck.size) {
             android.util.Log.d(
                 SoloLatinoWeb.TAG,
                 "fuentes que responden: " + working.joinToString { it.url.take(70) },
             )
         }
-        return working.ifEmpty { links }
+        return (working.ifEmpty { toCheck } + alwaysKeep).distinctBy { it.url }
     }
 
     /** true si la url parece una playlist o un video. */
