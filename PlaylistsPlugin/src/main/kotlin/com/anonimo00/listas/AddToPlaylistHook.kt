@@ -11,6 +11,7 @@ import android.util.Log
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -283,6 +284,7 @@ class AddToPlaylistHook(
                             siteUrl = current.url,
                             kind = kind,
                             posterUrl = load.posterUrl,
+                            seriesUrl = current.url,
                         ),
                     )
                     toastAdded(activity, playlistId, 1)
@@ -301,6 +303,7 @@ class AddToPlaylistHook(
                                 apiName = load.apiName,
                                 seriesTitle = title,
                                 tvType = load.type.name,
+                                seriesUrl = current.url,
                             )
                         }
                     },
@@ -317,8 +320,9 @@ class AddToPlaylistHook(
         apiName: String,
         seriesTitle: String,
         tvType: String?,
+        seriesUrl: String? = null,
     ) {
-        val items = ItemFactory.itemsFromEpisodes(selected, apiName, seriesTitle, tvType)
+        val items = ItemFactory.itemsFromEpisodes(selected, apiName, seriesTitle, tvType, seriesUrl)
         for (item in items) store.addItem(playlistId, item)
         toastAdded(activity, playlistId, items.size)
     }
@@ -444,6 +448,7 @@ class AddToPlaylistHook(
                         siteUrl = hit.url,
                         kind = kind,
                         posterUrl = load?.posterUrl,
+                        seriesUrl = hit.url,
                     ),
                 )
                 toastAdded(activity, playlist.id, 1)
@@ -460,6 +465,7 @@ class AddToPlaylistHook(
                             apiName = hit.apiName,
                             seriesTitle = load.name,
                             tvType = load.type.name,
+                            seriesUrl = hit.url,
                         )
                     },
                 )
@@ -526,15 +532,22 @@ class AddToPlaylistHook(
         labels += "Borrar"
         labels += "Volver"
         AlertDialog.Builder(activity)
-            .setTitle(item.title)
+            .setTitle(ItemFactory.displayLabel(item))
             .setMessage(
-                item.kind.label + (item.site?.let { " · $it" } ?: ""),
+                buildString {
+                    append(item.kind.label)
+                    if (!item.site.isNullOrBlank()) append(" · ${item.site}")
+                    if (item.watchedAt != null) append(" · Visto")
+                },
             )
             .setItems(labels.toTypedArray()) { _, which ->
                 when (labels[which]) {
                     "Subir" -> store.moveItem(playlist.id, item.id, -1)
                     "Bajar" -> store.moveItem(playlist.id, item.id, 1)
                     "Borrar" -> {
+                        // Al quitar el item se va su marca de visto, tambien
+                        // la del contenido original (pedido explicito).
+                        WatchedSync.onItemRemoved(playlist, item, index)
                         store.removeItem(playlist.id, item.id)
                         toast(activity, "Quitado de la lista: ${item.title}")
                     }
@@ -581,6 +594,11 @@ class AddToPlaylistHook(
     /**
      * Selector de episodios con casillas (en el orden de la serie). Los
      * elegidos se entregan a [onSelected] en ese mismo orden.
+     *
+     * Cuando la serie tiene varias temporadas, los episodios se agrupan con
+     * cabeceras y aparece una fila de botones "T1", "T2"...: cada uno marca
+     * o desmarca todos los episodios de su temporada (pedido del usuario:
+     * poder elegir por temporada, no episodio a episodio).
      */
     private fun showEpisodePicker(
         activity: Activity,
@@ -594,9 +612,17 @@ class AddToPlaylistHook(
             return
         }
         val capped = usable.take(MAX_EPISODES)
+        val seasons = capped.map { it.season ?: 1 }.distinct().sorted()
+        val multiSeason = seasons.size > 1
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        var shownSeason: Int? = null
         val boxes = capped.mapIndexed { index, episode ->
-            val label = "T${episode.season ?: 1}E${episode.episode ?: index + 1}" +
+            val season = episode.season ?: 1
+            if (multiSeason && season != shownSeason) {
+                shownSeason = season
+                list.addView(seasonHeader(activity, season))
+            }
+            val label = "T${season}E${episode.episode ?: index + 1}" +
                 (episode.name?.takeIf { it.isNotBlank() }?.let { " — $it" } ?: "")
             CheckBox(activity).apply {
                 text = label
@@ -611,6 +637,19 @@ class AddToPlaylistHook(
         }
         val container = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         container.addView(topRow)
+        if (multiSeason) {
+            val seasonRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            for (season in seasons) {
+                seasonRow.addView(
+                    smallButton(activity, "T$season") {
+                        val targets = capped.indices.filter { (capped[it].season ?: 1) == season }
+                        val allChecked = targets.all { boxes[it].isChecked }
+                        targets.forEach { boxes[it].isChecked = !allChecked }
+                    },
+                )
+            }
+            container.addView(HorizontalScrollView(activity).apply { addView(seasonRow) })
+        }
         if (usable.size > capped.size) {
             container.addView(
                 statusText(activity, "Solo los primeros $MAX_EPISODES episodios"),
@@ -692,6 +731,15 @@ class AddToPlaylistHook(
             textSize = 12f
             isAllCaps = false
             setOnClickListener { action() }
+        }
+
+    /** Cabecera de temporada dentro del selector de episodios. */
+    private fun seasonHeader(activity: Activity, season: Int): TextView =
+        TextView(activity).apply {
+            text = "— Temporada $season —"
+            textSize = 13f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setPadding(dp(activity, 4), dp(activity, 12), dp(activity, 4), dp(activity, 4))
         }
 
     private fun statusText(context: Context, text: String): TextView =

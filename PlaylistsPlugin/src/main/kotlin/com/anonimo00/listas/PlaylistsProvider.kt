@@ -91,7 +91,9 @@ class PlaylistsProvider(
                 url = PlaylistUrls.itemUrl(playlist.id, item.id),
                 fix = false,
                 initializer = {
-                    name = item.title
+                    // Etiqueta legible ("T1E2 — nombre" o el nombre de la
+                    // pelicula) en vez de la numeracion corrida del site.
+                    name = ItemFactory.displayLabel(item)
                     season = 1
                     // El numero dentro de la lista es el que da el orden de
                     // reproduccion (y el "siguiente episodio" de la app).
@@ -100,6 +102,7 @@ class PlaylistsProvider(
                     description = buildString {
                         append(item.kind.label)
                         if (!item.site.isNullOrBlank()) append(" · ${item.site}")
+                        if (item.watchedAt != null) append(" · Visto")
                     }
                 },
             )

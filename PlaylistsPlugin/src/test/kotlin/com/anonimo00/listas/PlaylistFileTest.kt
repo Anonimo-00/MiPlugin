@@ -47,6 +47,8 @@ class PlaylistFileTest {
                             directUrl = "https://cdn.test/x.mp4",
                             downloadId = 42,
                             downloadUri = "content://media/42",
+                            seriesUrl = "https://ejemplo.test/peliculas/x/",
+                            watchedAt = 1_700_000_999_000,
                         ),
                         PlaylistItem(
                             id = "item-3",
