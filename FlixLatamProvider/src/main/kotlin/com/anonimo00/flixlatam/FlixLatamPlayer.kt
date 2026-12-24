@@ -158,8 +158,17 @@ internal object FlixLatamPlayer {
                     continue
                 }
                 attempts++
-                FlixLatamWeb.load(server.url, headers = mapOf("Referer" to server.referer))
-                val m3u8 = FlixLatamWeb.extractM3u8()
+                val m3u8 = FlixLatamWeb.withBrowser {
+                    if (!FlixLatamWeb.loadLocked(
+                            server.url,
+                            headers = mapOf("Referer" to server.referer),
+                        )
+                    ) {
+                        emptyList()
+                    } else {
+                        FlixLatamWeb.extractM3u8Locked()
+                    }
+                }
                 if (m3u8.isEmpty()) {
                     stillPending.add(server)
                     continue

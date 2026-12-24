@@ -16,12 +16,15 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.anonimo00.shared.Voe
 import com.lagradost.cloudstream3.CloudStreamApp
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.lang.ref.WeakReference
+import kotlin.coroutines.resume
 import org.json.JSONTokener
 
 /**
@@ -92,6 +95,20 @@ internal object FlixLatamWeb {
     /** URLs .m3u8 capturadas de las peticiones de red (ademas del DOM). */
     private val interceptedStreams = mutableListOf<String>()
 
+    /**
+     * Serializa el uso del WebView.
+     *
+     * CloudStream resuelve varios episodios en paralelo al encolar una
+     * temporada, y el reproductor puede resolver a la vez que la cola. Todos
+     * comparten este unico WebView: sin turno, una llamada a `loadUrl` pisa la
+     * navegacion de otra y las evaluaciones JavaScript se quedan sin callback
+     * hasta agotar el timeout.
+     */
+    private val browserMutex = Mutex()
+
+    internal suspend fun <T> withBrowser(block: suspend () -> T): T =
+        browserMutex.withLock { block() }
+
     /** Inicializa el navegador con el contexto del plugin. Debe llamarse desde
      *  `Plugin.load()` para poder adjuntar el WebView a la ventana. */
     fun attach(ctx: Context) {
@@ -106,7 +123,7 @@ internal object FlixLatamWeb {
      * Devuelve true si la navegacion ocurrio (la URL cambio), false si hubo
      * timeout.
      */
-    internal suspend fun load(
+    internal suspend fun loadLocked(
         url: String,
         headers: Map<String, String> = emptyMap(),
         timeoutMs: Long = LOAD_TIMEOUT_MS,
@@ -125,6 +142,8 @@ internal object FlixLatamWeb {
 
         val target = url.substringBefore("#")
         val deadline = started + timeoutMs
+        var lastHref = ""
+        var lastReady = ""
         while (System.currentTimeMillis() < deadline) {
             delay(150)
             // evaluateJavascript devuelve el resultado como JSON (con comillas):
@@ -141,6 +160,8 @@ internal object FlixLatamWeb {
             val docId = parts[0]
             val href = parts[1]
             val ready = parts[2]
+            lastHref = href
+            lastReady = ready
             val parsed = ready == "interactive" || ready == "complete"
             if (!parsed) continue
             val reloaded = docId.isNotBlank() && docId != previousDoc
@@ -153,7 +174,11 @@ internal object FlixLatamWeb {
                 return true
             }
         }
-        Log.w(TAG, "load timeout (${System.currentTimeMillis() - started} ms): $url")
+        Log.w(
+            TAG,
+            "load timeout (${System.currentTimeMillis() - started} ms): $url " +
+                "(href=$lastHref ready=$lastReady)",
+        )
         return false
     }
 
@@ -161,7 +186,7 @@ internal object FlixLatamWeb {
      * Recarga [url] aunque ya sea la pagina cargada y espera a que el
      * documento sea nuevo (`performance.timeOrigin` distinto).
      */
-    internal suspend fun reload(
+    internal suspend fun reloadLocked(
         url: String,
         headers: Map<String, String> = emptyMap(),
         timeoutMs: Long = LOAD_TIMEOUT_MS,
@@ -204,7 +229,7 @@ internal object FlixLatamWeb {
      * menos una (y da un breve margen para capturar las demas calidades) o se
      * agota [WAIT_M3U8_MS].
      */
-    internal suspend fun extractM3u8(): List<String> {
+    internal suspend fun extractM3u8Locked(): List<String> {
         val found = linkedSetOf<String>()
         val deadline = System.currentTimeMillis() + WAIT_M3U8_MS
         while (System.currentTimeMillis() < deadline) {
@@ -234,9 +259,14 @@ internal object FlixLatamWeb {
     internal suspend fun resolveVoe(
         playerUrl: String,
         referer: String? = null,
+    ): VoeStreams? = withBrowser { resolveVoeLocked(playerUrl, referer) }
+
+    private suspend fun resolveVoeLocked(
+        playerUrl: String,
+        referer: String? = null,
     ): VoeStreams? {
         val headers = if (!referer.isNullOrBlank()) mapOf("Referer" to referer) else emptyMap()
-        if (!load(playerUrl, headers, LOAD_TIMEOUT_MS)) return null
+        if (!loadLocked(playerUrl, headers, LOAD_TIMEOUT_MS)) return null
         val deadline = System.currentTimeMillis() + VOE_WAIT_MS
         var lastClick = 0L
         var reloads = 0
@@ -260,7 +290,7 @@ internal object FlixLatamWeb {
                                 "recarga $reloads/$VOE_MAX_RELOADS",
                         )
                         lastClick = 0L
-                        reload(playerUrl, headers, LOAD_TIMEOUT_MS)
+                        reloadLocked(playerUrl, headers, LOAD_TIMEOUT_MS)
                         continue
                     }
                     if (decoded.directAccessUrl == null) {
@@ -422,11 +452,11 @@ internal object FlixLatamWeb {
     private suspend fun evalRaw(script: String): String? = withContext(Dispatchers.Main) {
         val web = ensureView()
         withTimeoutOrNull(RAW_TIMEOUT_MS) {
-            val deferred = CompletableDeferred<String?>()
-            web.evaluateJavascript(script) { result ->
-                deferred.complete(result)
+            suspendCancellableCoroutine<String?> { cont ->
+                web.evaluateJavascript(script) { result ->
+                    if (cont.isActive) cont.resume(result)
+                }
             }
-            deferred.await()
         }
     }
 
